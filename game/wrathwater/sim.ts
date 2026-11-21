@@ -5,6 +5,7 @@
  * Coordinates: the sea is the x/z plane, y is up. A heading of 0 points along
  * +x; forward is (cos h, sin h) and starboard (right) is (-sin h, cos h).
  */
+import type { CrewFx, CrewShip } from "../../shared/wrathwater";
 import {
   HUNTERS_BY_STARS,
   KING_BOUNTY,
@@ -70,6 +71,12 @@ export interface Ship {
     waypoint: { x: number; z: number };
     nextWaypoint: number;
   };
+  /** A crewmate's ship (their player id): placed by the network, never steered here. */
+  remote?: string;
+  /** Captain's name over a crewmate's ship, with their bounty. */
+  label?: string;
+  /** A crewmate hidden in Smoke-Smoke smoke. */
+  cloaked?: boolean;
 }
 
 export interface Ball {
@@ -84,6 +91,8 @@ export interface Ball {
   damage: number;
   /** A Flame-Flame fireball: sets what it hits on fire. */
   fire?: boolean;
+  /** Fired by a crewmate: only for show here (their game decides what it hits). */
+  remote?: boolean;
 }
 
 export interface Crate {
@@ -109,7 +118,7 @@ export type SimEvent =
   | { k: "board" }
   | { k: "swing"; x: number; z: number; byHero: boolean }
   | { k: "noAmmo" }
-  | { k: "gunshot"; x: number; z: number; byHero: boolean; weapon: WeaponId }
+  | { k: "gunshot"; x: number; z: number; byHero: boolean; weapon: WeaponId; aim?: number }
   | { k: "impact"; x: number; y: number; z: number; fire: boolean }
   | { k: "explosion"; x: number; z: number; radius: number }
   | { k: "walkerHit"; x: number; y: number; z: number; damage: number }
@@ -117,11 +126,14 @@ export type SimEvent =
   | { k: "heroHit"; damage: number }
   | { k: "heroDown" }
   | { k: "drowning" }
-  | { k: "power"; fruit: FruitId; x: number; z: number; tx: number; tz: number; atSea?: boolean }
+  | { k: "power"; fruit: FruitId; x: number; z: number; tx: number; tz: number; atSea?: boolean; remote?: boolean }
   | { k: "fruitFound"; fruit: FruitId }
   | { k: "loot"; x: number; z: number; gold: number; weapon: WeaponId | null; wood: number; iron: number; powder: number; ammo: number }
   | { k: "service"; building: ServiceKind }
   | { k: "robbed"; building: BuildingKind; town: string; gold: number; weapon: WeaponId | null; wood: number; iron: number; powder: number; ammo: number };
+
+/** For the network: what you did that your crew should see, and hits you landed on them. */
+export type NetOut = { k: "fx"; fx: CrewFx } | { k: "hit"; to: string; dmg: number; foot: boolean; fire: boolean };
 
 export interface PlayerInput {
   /** Sail setting 0 (anchored) .. 3 (full sail). */
@@ -188,6 +200,10 @@ export class Sim {
   /** Seconds until your Devil Fruit power is ready again. */
   fruitCooldown = 0;
   shore = new Shore(this);
+  /** Sent to your crew by the engine each step. */
+  outbox: NetOut[] = [];
+  /** The crewmate who last hurt you, and when (for credit if you go down). */
+  lastPvp: { by: string; at: number } | null = null;
   private hiddenUntil = -1;
 
   private nextId = 1;
@@ -269,6 +285,7 @@ export class Sim {
     }
 
     for (const s of this.ships) {
+      if (s.remote) continue;
       if (s !== p && s.sinking < 0) this.think(s);
       this.move(s, dt);
       for (const side of [1, -1]) s.reload[side] = Math.max(0, s.reload[side] - dt);
@@ -506,11 +523,13 @@ export class Sim {
       case "mera": {
         const d = Math.max(150, Math.hypot(tx - p.x, tz - p.z));
         const flight = d / 520;
-        this.balls.push({
+        const ball: Ball = {
           x: p.x, y: 14, z: p.z,
           vx: ((tx - p.x) / d) * 520, vy: 0.5 * GRAVITY * flight - 14 / flight, vz: ((tz - p.z) / d) * 520,
           owner: p.id, byPlayer: true, damage: 140, fire: true,
-        });
+        };
+        this.balls.push(ball);
+        this.sendBalls(0, [ball]);
         break;
       }
       case "goro":
@@ -610,6 +629,7 @@ export class Sim {
     const f = forward(s.heading);
     const sn = sideNormal(s.heading, side);
     const range = clamp(aimRange, 120, s.stats.range);
+    const fired: Ball[] = [];
     for (let i = 0; i < n; i++) {
       const along = n === 1 ? 0 : (i / (n - 1) - 0.5) * s.cls.length * 0.6;
       const ox = s.x + f.x * along + sn.x * s.cls.beam * 0.5;
@@ -625,7 +645,7 @@ export class Sim {
       const sYaw = Math.sin(yaw);
       const dirX = sn.x * c - sn.z * sYaw;
       const dirZ = sn.x * sYaw + sn.z * c;
-      this.balls.push({
+      fired.push({
         x: ox,
         y: oy,
         z: oz,
@@ -638,6 +658,8 @@ export class Sim {
         damage: s.stats.damage,
       });
     }
+    this.balls.push(...fired);
+    if (byPlayer) this.sendBalls(side, fired);
     s.reload[side] = s.stats.reload;
     this.events.push({ k: "fire", shipId: s.id, side, byPlayer, x: s.x + sn.x * s.cls.beam * 0.5, z: s.z + sn.z * s.cls.beam * 0.5, count: n });
   }
@@ -655,8 +677,8 @@ export class Sim {
         if (b.y < 16) {
           for (const s of this.ships) {
             if (s.id === b.owner || s.sinking >= 0) continue;
-            // Enemy fire only hurts you; your fire hurts everyone.
-            if (!b.byPlayer && s !== this.player) continue;
+            // Enemy fire only hurts you; your fire hurts everyone. A crewmate's shots are drawn hitting anything.
+            if (!b.byPlayer && !b.remote && s !== this.player) continue;
             const dx = b.x - s.x;
             const dz = b.z - s.z;
             const f = forward(s.heading);
@@ -664,9 +686,15 @@ export class Sim {
             const across = -dx * f.z + dz * f.x;
             // A little slack for the ball's own size.
             if (Math.abs(along) < s.cls.length / 2 + 4 && Math.abs(across) < s.cls.beam / 2 + 5 && b.y > -2) {
-              this.damage(s, b.damage * rand(0.85, 1.15), b.byPlayer, b.x, b.y, b.z);
+              if (b.remote) {
+                // Their game sends the damage; here it's just the crash of timbers.
+                this.events.push({ k: "hit", x: b.x, y: b.y, z: b.z, onPlayer: false, byPlayer: false, damage: 0 });
+                if (b.fire) this.events.push({ k: "explosion", x: b.x, z: b.z, radius: 40 });
+                continue outer;
+              }
+              this.damage(s, b.damage * rand(0.85, 1.15), b.byPlayer, b.x, b.y, b.z, !!b.fire);
               if (b.fire) {
-                s.burn = 6;
+                if (!s.remote) s.burn = 6;
                 this.events.push({ k: "explosion", x: b.x, z: b.z, radius: 40 });
               }
               continue outer;
@@ -688,7 +716,14 @@ export class Sim {
     this.balls = keep;
   }
 
-  private damage(s: Ship, amount: number, byPlayer: boolean, x: number, y: number, z: number) {
+  private damage(s: Ship, amount: number, byPlayer: boolean, x: number, y: number, z: number, fire = false) {
+    if (s.remote) {
+      // A crewmate's ship: tell their game, which takes the damage.
+      if (!byPlayer || this.inHaven || this.inSafeWaters(s.x, s.z)) return;
+      this.events.push({ k: "hit", x, y, z, onPlayer: false, byPlayer: true, damage: amount });
+      this.outbox.push({ k: "hit", to: s.remote, dmg: amount, foot: false, fire });
+      return;
+    }
     s.hp -= amount;
     this.events.push({ k: "hit", x, y, z, onPlayer: s === this.player, byPlayer, damage: amount });
     if (byPlayer && s !== this.player) {
@@ -731,8 +766,8 @@ export class Sim {
   }
 
   private updateSinking(dt: number) {
-    for (const s of this.ships) if (s.sinking >= 0) s.sinking += dt;
-    this.ships = this.ships.filter((s) => s === this.player || s.sinking < SINK_TIME);
+    for (const s of this.ships) if (s.sinking >= 0 && !s.remote) s.sinking += dt;
+    this.ships = this.ships.filter((s) => s === this.player || s.remote || s.sinking < SINK_TIME);
   }
 
   // ---------------------------------------------------------------- wanted level
@@ -772,7 +807,7 @@ export class Sim {
     const t = this.time;
 
     for (const s of this.ships) {
-      if (s === p || s.sinking >= 0 || s.ai.hunter) continue;
+      if (s === p || s.remote || s.sinking >= 0 || s.ai.hunter) continue;
       if (Math.hypot(s.x - p.x, s.z - p.z) > DESPAWN_RANGE) s.sinking = SINK_TIME; // quietly removed
     }
 
@@ -814,6 +849,79 @@ export class Sim {
     const p = this.player;
     const pt = this.randomSeaPoint(p.x, p.z, minR, maxR);
     return Math.hypot(pt.x - p.x, pt.z - p.z) >= minR * 0.9 ? pt : null;
+  }
+
+  // ---------------------------------------------------------------- crew (multiplayer)
+
+  /** No fighting between crewmates in Blackwater Cove's waters. */
+  inSafeWaters(x: number, z: number) {
+    return Math.hypot(x - HAVEN.x, z - HAVEN.z) < HAVEN_SAFE_RADIUS;
+  }
+
+  private sendBalls(side: Side | 0, balls: Ball[]) {
+    const r = (n: number) => Math.round(n * 10) / 10;
+    this.outbox.push({
+      k: "fx",
+      fx: { k: "balls", side, b: balls.map((b) => [r(b.x), r(b.y), r(b.z), r(b.vx), r(b.vy), r(b.vz), b.fire ? 1 : 0]) },
+    });
+  }
+
+  remoteShip(peer: string) {
+    return this.ships.find((s) => s.remote === peer);
+  }
+
+  /** Create or move a crewmate's ship to where the network says it is. */
+  placeRemoteShip(peer: string, label: string, st: CrewShip, cloaked: boolean) {
+    let s = this.remoteShip(peer);
+    if (!s) {
+      s = this.makeShip(SHIP_CLASSES.player, playerStats(this.save.upgrades), st.x, st.z, st.h);
+      s.remote = peer;
+      this.ships.push(s);
+    }
+    s.x = st.x;
+    s.z = st.z;
+    s.heading = st.h;
+    s.speed = st.spd;
+    s.throttle = st.thr;
+    s.rudder = st.rud;
+    s.hp = st.hp;
+    s.stats = { ...s.stats, hull: Math.max(1, st.max), cannonsPerSide: st.guns };
+    s.sinking = st.sink;
+    s.label = label;
+    s.cloaked = cloaked;
+    return s;
+  }
+
+  removeRemoteShip(peer: string) {
+    this.ships = this.ships.filter((s) => s.remote !== peer);
+  }
+
+  /** A crewmate fired: show their cannonballs flying (their game decides what they hit). */
+  addRemoteBalls(peer: string, side: Side | 0, balls: number[][]) {
+    const s = this.remoteShip(peer);
+    if (!s || !Array.isArray(balls)) return;
+    for (const b of balls.slice(0, 24)) {
+      if (!Array.isArray(b) || b.length < 7 || !b.every(Number.isFinite)) continue;
+      this.balls.push({ x: b[0], y: b[1], z: b[2], vx: b[3], vy: b[4], vz: b[5], fire: b[6] === 1, owner: s.id, byPlayer: false, damage: 0, remote: true });
+    }
+    if (side === 1 || side === -1) {
+      const sn = sideNormal(s.heading, side);
+      this.events.push({ k: "fire", shipId: s.id, side, byPlayer: false, x: s.x + sn.x * s.cls.beam * 0.5, z: s.z + sn.z * s.cls.beam * 0.5, count: s.stats.cannonsPerSide });
+    }
+  }
+
+  /** A crewmate's shot landed on your ship. */
+  takeShipHit(from: string, amount: number, fire: boolean) {
+    const p = this.player;
+    if (p.sinking >= 0 || this.inHaven) return;
+    this.lastPvp = { by: from, at: this.time };
+    const f = forward(p.heading);
+    const along = rand(-15, 15);
+    this.damage(p, amount, false, p.x + f.x * along, 8, p.z + f.z * along);
+    if (fire) {
+      p.burn = 6;
+      this.events.push({ k: "explosion", x: p.x, z: p.z, radius: 40 });
+    }
   }
 
   // ---------------------------------------------------------------- treasure

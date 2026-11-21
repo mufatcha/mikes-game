@@ -1,0 +1,127 @@
+/**
+ * Wrathwater crews: a relay between friends sailing the same sea. Each player's
+ * browser runs the game; the server passes positions, cannon fire and hits along.
+ */
+import type { ServerWebSocket } from "bun";
+import { CREW_MAX, type CrewClientMessage, type CrewServerMessage } from "../shared/wrathwater";
+import type { SocketData } from "./room";
+
+interface Mate {
+  id: string;
+  ws: ServerWebSocket<SocketData>;
+  name: string;
+  ready: boolean;
+  /** Rate limit: messages in the current one-second window. */
+  window: number;
+  count: number;
+}
+
+/** More than this many messages a second from one player are dropped. */
+const MAX_MSGS_PER_SEC = 90;
+const MAX_HIT = 400;
+
+function cleanName(raw: unknown) {
+  const s = String(raw ?? "").replace(/[^\p{L}\p{N} _\-.']/gu, "").trim().slice(0, 20);
+  return s || "Captain";
+}
+
+const finite = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n);
+
+export class SeaRoom {
+  readonly mates = new Map<string, Mate>();
+  readonly created = Date.now();
+  emptySince = Date.now();
+
+  constructor(readonly code: string) {}
+
+  get isFull() {
+    return this.mates.size >= CREW_MAX;
+  }
+
+  join(ws: ServerWebSocket<SocketData>) {
+    if (this.isFull) {
+      ws.send(JSON.stringify({ t: "error", message: "That crew is full (8 captains).", fatal: true } satisfies CrewServerMessage));
+      ws.close();
+      return;
+    }
+    const id = ws.data.clientId;
+    this.mates.set(id, { id, ws, name: "Captain", ready: false, window: 0, count: 0 });
+    this.sendTo(id, { t: "welcome", id, code: this.code, age: Date.now() - this.created });
+  }
+
+  leave(id: string) {
+    if (!this.mates.delete(id)) return;
+    if (this.mates.size === 0) this.emptySince = Date.now();
+    this.broadcastRoster();
+  }
+
+  handle(id: string, raw: string | Buffer) {
+    const mate = this.mates.get(id);
+    if (!mate) return;
+    const sec = Math.floor(Date.now() / 1000);
+    if (mate.window !== sec) {
+      mate.window = sec;
+      mate.count = 0;
+    }
+    if (++mate.count > MAX_MSGS_PER_SEC) return;
+
+    let msg: CrewClientMessage;
+    try {
+      msg = JSON.parse(typeof raw === "string" ? raw : raw.toString()) as CrewClientMessage;
+    } catch {
+      return;
+    }
+    if (!msg || typeof msg !== "object") return;
+
+    switch (msg.t) {
+      case "hello":
+        mate.name = cleanName(msg.name);
+        mate.ready = true;
+        this.broadcastRoster();
+        break;
+      case "state":
+        if (!mate.ready || !msg.s || typeof msg.s !== "object" || !msg.s.ship || !finite(msg.s.ship.x) || !finite(msg.s.ship.z)) return;
+        this.broadcast({ t: "state", from: id, s: msg.s }, id);
+        break;
+      case "fx":
+        if (!mate.ready || !msg.fx || typeof msg.fx !== "object") return;
+        this.broadcast({ t: "fx", from: id, fx: msg.fx }, id);
+        break;
+      case "hit": {
+        if (!mate.ready || typeof msg.to !== "string" || msg.to === id || !finite(msg.dmg)) return;
+        const dmg = Math.max(0, Math.min(MAX_HIT, msg.dmg));
+        this.sendTo(msg.to, { t: "hit", from: id, dmg, foot: !!msg.foot, fire: !!msg.fire });
+        break;
+      }
+      case "down":
+        if (!mate.ready) return;
+        this.broadcast(
+          {
+            t: "down",
+            from: id,
+            by: typeof msg.by === "string" && this.mates.has(msg.by) && msg.by !== id ? msg.by : null,
+            foot: !!msg.foot,
+            bounty: finite(msg.bounty) ? Math.max(0, msg.bounty) : 0,
+          },
+          id,
+        );
+        break;
+    }
+  }
+
+  private broadcastRoster() {
+    const mates = [...this.mates.values()].filter((m) => m.ready).map((m) => ({ id: m.id, name: m.name }));
+    this.broadcast({ t: "roster", mates });
+  }
+
+  private sendTo(id: string, msg: CrewServerMessage) {
+    this.mates.get(id)?.ws.send(JSON.stringify(msg));
+  }
+
+  private broadcast(msg: CrewServerMessage, except?: string) {
+    const text = JSON.stringify(msg);
+    for (const m of this.mates.values()) {
+      if (m.id !== except && m.ready) m.ws.send(text);
+    }
+  }
+}
