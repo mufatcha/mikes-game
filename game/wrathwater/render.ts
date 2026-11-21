@@ -342,6 +342,34 @@ function blendKey(phase: number) {
   };
 }
 
+// ---------------------------------------------------------------- name tags
+
+/** A friend's name and bounty on a dark scroll, always drawn on top. */
+function makeTag(text: string) {
+  const c = document.createElement("canvas");
+  c.width = 512;
+  c.height = 96;
+  const g = c.getContext("2d")!;
+  g.font = "bold 44px Georgia, serif";
+  const w = Math.min(500, g.measureText(text).width + 48);
+  g.fillStyle = "rgba(20,8,30,0.72)";
+  g.beginPath();
+  g.roundRect((512 - w) / 2, 14, w, 68, 34);
+  g.fill();
+  g.strokeStyle = "rgba(192,132,252,0.9)";
+  g.lineWidth = 4;
+  g.stroke();
+  g.fillStyle = "#f5e9ff";
+  g.textAlign = "center";
+  g.textBaseline = "middle";
+  g.fillText(text, 256, 50, 470);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false, depthWrite: false, fog: false }));
+  sprite.renderOrder = 10;
+  return sprite;
+}
+
 // ---------------------------------------------------------------- renderer
 
 export class SeaRenderer {
@@ -408,6 +436,8 @@ export class SeaRenderer {
   private effects = new Effects();
   private aimMarker: THREE.Mesh;
   private shake = 0;
+  /** Name tags over friends' ships and pirates. */
+  private tags = new Map<string, { sprite: THREE.Sprite; text: string }>();
   private matrix = new THREE.Matrix4();
   private camPos = new THREE.Vector3();
   private camTarget = new THREE.Vector3();
@@ -559,11 +589,12 @@ export class SeaRenderer {
     this.renderer.domElement.remove();
   }
 
-  render(sim: Sim, view: CameraView, dt: number) {
+  /** `dayTime` (seconds) sets the time of day; sailing with friends, everyone shares one clock. */
+  render(sim: Sim, view: CameraView, dt: number, dayTime = sim.time) {
     this.time = sim.time;
     this.oceanUniforms.uTime.value = sim.time;
     this.skyUniforms.uTime.value = sim.time;
-    this.updateSky(sim);
+    this.updateSky(dayTime);
     this.applyWeather(sim, dt);
     this.syncHazards(sim);
     this.syncShips(sim, dt, view);
@@ -573,6 +604,7 @@ export class SeaRenderer {
     this.streamIslands(sim);
     this.syncInterior(sim);
     this.syncSpots(sim);
+    this.syncTags(sim);
     this.emitAmbient(sim, dt);
     this.smoke.update(dt);
     this.glow.update(dt);
@@ -889,8 +921,8 @@ export class SeaRenderer {
 
   // ---------------------------------------------------------------- sky
 
-  private updateSky(sim: Sim) {
-    const phase = 0.66 + sim.time / DAY_LENGTH;
+  private updateSky(dayTime: number) {
+    const phase = 0.66 + dayTime / DAY_LENGTH;
     const k = blendKey(phase);
     const theta = (phase - 0.25) * Math.PI * 2;
     const sunDir = new THREE.Vector3(Math.cos(theta) * 0.85, Math.sin(theta), 0.4).normalize();
@@ -1094,7 +1126,7 @@ export class SeaRenderer {
           break;
         case "gunshot": {
           const who = e.byHero ? sim.shore.hero : null;
-          const aim = who ? who.heading : 0;
+          const aim = e.aim ?? (who ? who.heading : 0);
           const x = e.x + Math.cos(aim) * 10;
           const z = e.z + Math.sin(aim) * 10;
           const y = (groundHeight(e.x, e.z) ?? 0) + 13;
@@ -1347,7 +1379,9 @@ export class SeaRenderer {
       // The fruit brig's lantern burns purple.
       if (s.fruitCarrier) v.lanternMat.color.setRGB(1.1 * (glow + 0.6), 0.2 * (glow + 0.6), 2.2 * (glow + 0.6));
       else v.lanternMat.color.setRGB(4 * glow, 2.4 * glow, 0.9 * glow);
-      v.group.visible = !(s === sim.player && sim.hidden && sim.mode === "ship" && Math.sin(t * 20) > 0.6);
+      if (s.remote) setCannons(v, s);
+      v.group.visible =
+        !(s === sim.player && sim.hidden && sim.mode === "ship" && Math.sin(t * 20) > 0.6) && !(s.cloaked && Math.sin(t * 20) > -0.3);
     }
     for (const [id, v] of this.ships) {
       if (seen.has(id)) continue;
@@ -1361,7 +1395,7 @@ export class SeaRenderer {
 
   private syncPeople(sim: Sim, view: CameraView, dt: number) {
     const shore = sim.shore;
-    const list = shore.hero ? [shore.hero, ...shore.walkers, ...shore.allies] : [...shore.walkers, ...shore.allies];
+    const list = shore.hero ? [shore.hero, ...shore.walkers, ...shore.allies, ...shore.remotes] : [...shore.walkers, ...shore.allies, ...shore.remotes];
     const seen = new Set<number>();
     for (const w of list) {
       seen.add(w.id);
@@ -1387,6 +1421,43 @@ export class SeaRenderer {
       disposePerson(v);
       this.people.delete(id);
     }
+  }
+
+  // ---------------------------------------------------------------- friends' name tags
+
+  private syncTags(sim: Sim) {
+    const want = new Map<string, { text: string; x: number; y: number; z: number; w: number; visible: boolean }>();
+    for (const s of sim.ships) {
+      if (!s.remote || !s.label) continue;
+      const sunk = s.sinking >= 0 ? Math.min(1, s.sinking / 5) * 48 : 0;
+      want.set(`s${s.remote}`, { text: s.label, x: s.x, y: 30 + s.cls.length * 0.3 - sunk, z: s.z, w: 56, visible: !s.cloaked });
+    }
+    for (const w of sim.shore.remotes) {
+      if (!w.remote || !w.label) continue;
+      want.set(`w${w.remote}`, { text: w.label, x: w.x, y: w.y + 25, z: w.z, w: 28, visible: w.dead < 0 });
+    }
+    for (const [key, t] of want) {
+      let tag = this.tags.get(key);
+      if (!tag || tag.text !== t.text) {
+        if (tag) this.dropTag(key);
+        tag = { sprite: makeTag(t.text), text: t.text };
+        this.tags.set(key, tag);
+        this.scene.add(tag.sprite);
+      }
+      tag.sprite.position.set(t.x, t.y, t.z);
+      tag.sprite.scale.set(t.w, t.w / 5.33, 1);
+      tag.sprite.visible = t.visible;
+    }
+    for (const key of [...this.tags.keys()]) if (!want.has(key)) this.dropTag(key);
+  }
+
+  private dropTag(key: string) {
+    const tag = this.tags.get(key);
+    if (!tag) return;
+    this.scene.remove(tag.sprite);
+    tag.sprite.material.map?.dispose();
+    tag.sprite.material.dispose();
+    this.tags.delete(key);
   }
 
   // ---------------------------------------------------------------- projectiles and loot

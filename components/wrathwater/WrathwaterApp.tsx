@@ -56,9 +56,20 @@ import { HOME_BUILDINGS, HOME_BUILDING_IDS, HOME_ISLAND } from "@/game/wrathwate
 import { deleteSave, loadSave, newSave, writeSave, type SaveData } from "@/game/wrathwater/save";
 import { ProfileButton, ProfileModal } from "@/components/ProfilePanel";
 import { storageWorks, useProfile } from "@/lib/profile";
+import { checkCrew, createCrew } from "@/game/wrathwater/net";
+import { wakeGameServer } from "@/lib/settings";
 
 const noSubscribe = () => () => {};
 /** Whether this browser keeps saves (checked in the browser; assumed fine while rendering on the server). */
+// An invite link (/wrathwater?crew=CODE), read without a hydration mismatch.
+function useInviteCode() {
+  return useSyncExternalStore(
+    noSubscribe,
+    () => (new URLSearchParams(window.location.search).get("crew") ?? "").replace(/[^a-z0-9]/gi, "").toUpperCase().slice(0, 8),
+    () => "",
+  );
+}
+
 function useStorageWorks() {
   return useSyncExternalStore(noSubscribe, storageWorks, () => true);
 }
@@ -91,23 +102,47 @@ function useSavedRaw() {
 export default function WrathwaterApp() {
   const [screen, setScreen] = useState<Screen>("menu");
   const [save, setSave] = useState<SaveData | null>(null);
+  /** The friends' sea you're sailing in (its invite code), or null when alone. */
+  const [friends, setFriends] = useState<string | null>(null);
   const rawSave = useSavedRaw();
   const existing = rawSave ? loadSave() : null;
 
   if (screen === "playing" && save) {
-    return <Voyage save={save} onQuit={() => setScreen("menu")} />;
+    return (
+      <Voyage
+        save={save}
+        friends={friends}
+        onQuit={() => {
+          setFriends(null);
+          setScreen("menu");
+        }}
+      />
+    );
   }
   return (
     <TitleMenu
       existing={existing}
       naming={screen === "naming"}
+      joining={friends}
       onContinue={() => {
         if (!existing) return;
         setSave(existing);
         setScreen("playing");
       }}
       onNew={() => setScreen("naming")}
-      onCancelNew={() => setScreen("menu")}
+      onCancelNew={() => {
+        setFriends(null);
+        setScreen("menu");
+      }}
+      onFriends={(code) => {
+        // Don't reopen the invite the next time you're back at the title screen.
+        window.history.replaceState(null, "", window.location.pathname);
+        setFriends(code);
+        if (existing) {
+          setSave(existing);
+          setScreen("playing");
+        } else setScreen("naming");
+      }}
       onStart={(captain, side) => {
         deleteSave();
         const s = newSave(captain);
@@ -125,16 +160,21 @@ export default function WrathwaterApp() {
 function TitleMenu({
   existing,
   naming,
+  joining,
   onContinue,
   onNew,
   onCancelNew,
+  onFriends,
   onStart,
 }: {
   existing: SaveData | null;
   naming: boolean;
+  /** Naming a new captain on the way to joining friends with this code. */
+  joining: string | null;
   onContinue: () => void;
   onNew: () => void;
   onCancelNew: () => void;
+  onFriends: (code: string) => void;
   onStart: (captain: string, side: "pirate" | "marine") => void;
 }) {
   const profile = useProfile();
@@ -143,6 +183,10 @@ function TitleMenu({
   const [side, setSide] = useState<"pirate" | "marine">("pirate");
   const [help, setHelp] = useState(false);
   const [account, setAccount] = useState(false);
+  const invite = useInviteCode();
+  const [friendsOpen, setFriendsOpen] = useState(false);
+  const [inviteDismissed, setInviteDismissed] = useState(false);
+  const showFriends = friendsOpen || (invite !== "" && !inviteDismissed && !naming);
   return (
     <main className="relative flex min-h-screen flex-col items-center justify-center overflow-hidden bg-black px-4 py-10">
       <div className="pointer-events-none absolute inset-0 animate-[pulse_8s_ease-in-out_infinite] opacity-70">
@@ -178,6 +222,7 @@ function TitleMenu({
             }}
           >
             <label className="font-serif text-xs font-semibold uppercase tracking-[0.3em] text-zinc-400">Name your captain</label>
+            {joining && <p className="text-xs text-violet-300">Then you&apos;ll sail into your friends&apos; sea ({joining}).</p>}
             <input
               autoFocus
               value={name}
@@ -204,7 +249,7 @@ function TitleMenu({
                 </button>
               ))}
             </div>
-            {existing && (
+            {existing && !joining && (
               <p className="text-xs text-red-300">
                 This starts over: Captain {existing.captain}&apos;s {shortBerries(existing.bounty)} bounty will be lost.
               </p>
@@ -236,10 +281,22 @@ function TitleMenu({
             <MenuButton primary={!existing} onClick={onNew}>
               New voyage
             </MenuButton>
+            <MenuButton onClick={() => setFriendsOpen(true)}>Sail with friends</MenuButton>
             <MenuButton onClick={() => setHelp(true)}>How to play</MenuButton>
           </>
         )}
       </div>
+      {showFriends && (
+        <FriendsMenu
+          initialCode={inviteDismissed ? "" : invite}
+          captain={existing?.captain ?? null}
+          onClose={() => {
+            setFriendsOpen(false);
+            setInviteDismissed(true);
+          }}
+          onGo={onFriends}
+        />
+      )}
       {help && (
         <Modal onClose={() => setHelp(false)}>
           <HowToPlay />
@@ -249,6 +306,87 @@ function TitleMenu({
         </Modal>
       )}
     </main>
+  );
+}
+
+/** Start a shared sea (get an invite code) or join a friend's, before setting sail. */
+function FriendsMenu({
+  initialCode,
+  captain,
+  onClose,
+  onGo,
+}: {
+  initialCode: string;
+  captain: string | null;
+  onClose: () => void;
+  onGo: (code: string) => void;
+}) {
+  const [code, setCode] = useState(initialCode);
+  const [busy, setBusy] = useState<"start" | "join" | null>(null);
+  const [waking, setWaking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const run = async (kind: "start" | "join") => {
+    const clean = code.replace(/[^a-z0-9]/gi, "").toUpperCase();
+    if (kind === "join" && !clean) return setError("Enter your friend's invite code.");
+    setBusy(kind);
+    setError(null);
+    try {
+      const awake = await wakeGameServer(() => setWaking(true));
+      setWaking(false);
+      if (!awake) throw new Error("The game server didn't answer. Try again in a moment.");
+      if (kind === "start") onGo(await createCrew());
+      else {
+        await checkCrew(clean);
+        onGo(clean);
+      }
+    } catch (e) {
+      setError(e instanceof TypeError ? "The game server is offline." : (e as Error).message);
+      setWaking(false);
+      setBusy(null);
+    }
+  };
+
+  return (
+    <Modal onClose={busy ? undefined : onClose}>
+      <h2 className="font-serif text-3xl font-black uppercase tracking-wide">Sail with friends</h2>
+      <p className="mt-1 text-sm text-zinc-400">
+        Share one sea with up to 8 captains. You keep your own ship, gold and bounty. Fire on each other anywhere but Blackwater Cove;
+        sinking a captain pays part of their bounty.
+      </p>
+      {captain ? (
+        <p className="mt-2 text-xs text-zinc-500">You&apos;ll sail as Captain {captain}.</p>
+      ) : (
+        <p className="mt-2 text-xs text-zinc-500">You&apos;ll name your captain next.</p>
+      )}
+      <PanelButton primary disabled={busy !== null} onClick={() => void run("start")}>
+        {busy === "start" ? "Setting up your sea..." : "Start a sea (get an invite code)"}
+      </PanelButton>
+      <form
+        className="mt-4 flex gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void run("join");
+        }}
+      >
+        <input
+          value={code}
+          onChange={(e) => setCode(e.target.value.toUpperCase())}
+          maxLength={8}
+          placeholder="INVITE CODE"
+          autoFocus={!!initialCode}
+          className="min-w-0 flex-1 rounded-lg border border-white/15 bg-white/5 px-4 py-2.5 font-mono text-lg uppercase tracking-[0.3em] text-white outline-none focus:border-violet-500"
+        />
+        <button type="submit" disabled={busy !== null} className="rounded-lg bg-violet-700 px-5 font-semibold text-white hover:bg-violet-600 disabled:opacity-40">
+          {busy === "join" ? "Joining..." : "Join"}
+        </button>
+      </form>
+      {waking && <p className="mt-3 text-sm text-amber-300">Waking up the game server. This can take up to a minute...</p>}
+      {error && <p className="mt-3 text-sm text-red-400">{error}</p>}
+      <PanelButton disabled={busy !== null} onClick={onClose}>
+        Back
+      </PanelButton>
+    </Modal>
   );
 }
 
@@ -324,6 +462,10 @@ function HowToPlay() {
         <li>Towns have banks, shops and armories to rob, guarded by Marines.</li>
         <li>Craft weapons from timber, iron and gunpowder (I). Armories have weapons to steal.</li>
         <li>Devil Fruits grant a power, but fruit eaters can never swim again.</li>
+        <li>
+          <span className="font-semibold text-violet-300">Sail with friends</span> (title screen): start a sea and share the invite code, or join
+          a friend&apos;s. Other captains are purple on your minimap. Fight anywhere but Blackwater Cove; menus don&apos;t pause a shared sea.
+        </li>
         <li>Sailors swear one pirate crew keeps something strange in a chest on deck, and that their lantern doesn&apos;t burn like the others.</li>
         <li>Three town captains, the Vault Wardens, each carry a key. Rumor says they open a vault somewhere no pirate has ever reached.</li>
       </ul>
@@ -396,7 +538,7 @@ function PanelButton({ children, onClick, primary, disabled }: { children: React
 
 // ---------------------------------------------------------------- the voyage
 
-function Voyage({ save, onQuit }: { save: SaveData; onQuit: () => void }) {
+function Voyage({ save, friends, onQuit }: { save: SaveData; friends: string | null; onQuit: () => void }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const minimapRef = useRef<HTMLCanvasElement>(null);
   const [engine, setEngine] = useState<WrathwaterEngine | null>(null);
@@ -469,7 +611,7 @@ function Voyage({ save, onQuit }: { save: SaveData; onQuit: () => void }) {
             window.clearTimeout(hurtTimer);
             hurtTimer = window.setTimeout(() => setHurt(false), 350);
           },
-        });
+        }, friends ?? undefined);
         setEngine(created);
       })
       .catch((e: unknown) => setLoadError(e instanceof Error ? e.message : "Could not start the game."));
@@ -479,7 +621,7 @@ function Voyage({ save, onQuit }: { save: SaveData; onQuit: () => void }) {
       created?.dispose();
       setEngine(null);
     };
-  }, [save]);
+  }, [save, friends]);
 
   // Pause the sea whenever a menu is open.
   useEffect(() => {
@@ -554,7 +696,8 @@ function Voyage({ save, onQuit }: { save: SaveData; onQuit: () => void }) {
 
       {overlay === "pause" && (
         <Modal onClose={resume}>
-          <h2 className="mb-2 font-serif text-3xl font-black uppercase tracking-wide">Paused</h2>
+          <h2 className="mb-2 font-serif text-3xl font-black uppercase tracking-wide">{friends ? "Menu" : "Paused"}</h2>
+          {friends && <FriendsInvite code={friends} />}
           <PanelButton onClick={resume} primary>
             Resume
           </PanelButton>
@@ -577,7 +720,7 @@ function Voyage({ save, onQuit }: { save: SaveData; onQuit: () => void }) {
               onQuit();
             }}
           >
-            Save &amp; quit to menu
+            {friends ? "Save & leave your friends' sea" : <>Save &amp; quit to menu</>}
           </PanelButton>
         </Modal>
       )}
@@ -768,6 +911,7 @@ function Hud({ hud, touch, onSkipTutorial }: { hud: HudState; touch: boolean; on
           {hud.hidden ? "Hidden in smoke" : hud.inHaven ? "Safe in Blackwater Cove" : hud.stars > 0 ? "Marines hunting you" : "Not wanted"}
         </p>
         <p className="mt-2 text-lg font-bold text-amber-300 drop-shadow">{hud.gold.toLocaleString("en-US")} gold</p>
+        {hud.friends && <FriendsList friends={hud.friends} />}
         <div className="ml-auto mt-2 w-44">
           <p className="text-xs font-bold uppercase tracking-widest text-sky-300 drop-shadow">
             Level {hud.level.level}
@@ -831,6 +975,51 @@ function Hud({ hud, touch, onSkipTutorial }: { hud: HudState; touch: boolean; on
 }
 
 /** A heading strip across the top showing compass points and nearby islands. */
+/** Who's sailing with you, top right. */
+function FriendsList({ friends }: { friends: NonNullable<HudState["friends"]> }) {
+  return (
+    <div className="mt-3 ml-auto w-52 rounded-lg bg-black/55 p-2 text-left ring-1 ring-violet-400/30 backdrop-blur">
+      <p className="flex justify-between text-[10px] font-bold uppercase tracking-widest text-violet-300">
+        <span>Friends · {friends.code}</span>
+        {!friends.connected && <span className="text-red-400">offline</span>}
+      </p>
+      {friends.mates.map((m) => (
+        <p key={m.id} className={`mt-0.5 flex items-baseline justify-between gap-2 text-xs ${m.down ? "text-zinc-500 line-through" : m.you ? "text-white" : "text-violet-100"}`}>
+          <span className="truncate">
+            {m.ashore ? "⚔ " : "⛵ "}
+            {m.name}
+            {m.you ? " (you)" : ""}
+          </span>
+          <span className="shrink-0 font-semibold text-amber-200/90">{shortBerries(m.bounty)}</span>
+        </p>
+      ))}
+      {friends.mates.length < 2 && <p className="mt-1 text-[10px] text-zinc-400">Share the code (Esc) so friends can join.</p>}
+    </div>
+  );
+}
+
+/** The invite code and a link to send friends. */
+function FriendsInvite({ code }: { code: string }) {
+  const [copied, setCopied] = useState(false);
+  const link = typeof window === "undefined" ? "" : `${window.location.origin}/wrathwater?crew=${code}`;
+  return (
+    <div className="rounded-xl bg-violet-950/40 p-3 ring-1 ring-violet-400/30">
+      <p className="text-xs uppercase tracking-widest text-violet-300">Invite code</p>
+      <p className="font-mono text-3xl font-black tracking-[0.3em] text-white">{code}</p>
+      <button
+        type="button"
+        onClick={() => {
+          void navigator.clipboard?.writeText(link).then(() => setCopied(true));
+        }}
+        className="mt-2 w-full rounded-lg bg-violet-700 py-2 text-sm font-semibold text-white hover:bg-violet-600"
+      >
+        {copied ? "Link copied!" : "Copy invite link"}
+      </button>
+      <p className="mt-2 text-xs text-zinc-400">The sea keeps moving while this menu is open.</p>
+    </div>
+  );
+}
+
 function Compass({ hud }: { hud: HudState }) {
   const width = 420;
   const span = Math.PI * 0.75; // the strip shows 135 degrees either way

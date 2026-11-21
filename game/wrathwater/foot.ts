@@ -5,6 +5,7 @@
 import { FRUIT_IDS, ITEMS, PLAYER_FOOT_HP, WEAPONS, WEAPON_ORDER, skillEffects, type FruitId, type ItemId, type StretchMove, type WeaponId } from "./items";
 import { giverName } from "./quests";
 import { HOME_ISLAND, HOME_PRICE, homeLayout } from "./home";
+import type { CrewHero } from "../../shared/wrathwater";
 import type { Sim } from "./sim";
 import { BEACH_TOP, COUNTER, ISLANDS, doorAxis, groundHeight, islandAt, waveHeight, type Building, type BuildingKind, type Island, type LootSpot, type ServiceKind } from "./world";
 
@@ -43,6 +44,9 @@ export interface Walker {
   sinkAt?: number;
   /** When this enemy last fought (your crew go for enemies who are fighting). */
   engaged?: number;
+  /** A friend's pirate (their player id): placed by the network. */
+  remote?: string;
+  label?: string;
 }
 
 export interface Shot {
@@ -58,6 +62,8 @@ export interface Shot {
   fire: boolean;
   /** Venom: whoever it hits keeps getting hurt for a while. */
   poison?: boolean;
+  /** Fired by a friend: only for show here. */
+  remote?: boolean;
 }
 
 export interface Hold {
@@ -133,6 +139,8 @@ const wrap = (a: number) => {
 export class Shore {
   hero: Walker | null = null;
   walkers: Walker[] = [];
+  /** Friends' pirates ashore. */
+  remotes: Walker[] = [];
   shots: Shot[] = [];
   hold: Hold | null = null;
   /** A shop you can visit or rob: how long E has been held there. */
@@ -256,6 +264,10 @@ export class Shore {
     }
     // Bodies stay until searched (or a minute and a half), then sink away.
     this.walkers = this.walkers.filter((w) => w.dead < (w.sinkAt ?? BODY_TIME) + 4);
+    for (const r of this.remotes) {
+      r.swing += dt;
+      r.hurt = Math.max(0, r.hurt - dt);
+    }
     for (const a of this.allies) {
       a.swing += dt;
       a.hurt = Math.max(0, a.hurt - dt);
@@ -431,6 +443,7 @@ export class Shore {
     h.swing = 0;
     if (wpn.kind === "melee") {
       this.sim.events.push({ k: "swing", x: h.x, z: h.z, byHero: true });
+      this.sim.outbox.push({ k: "fx", fx: { k: "swing" } });
       this.meleeHit(h, wpn.damage * sk.melee, wpn.range, 0.55);
       // A supply crate in front of you breaks open.
       const fx = Math.cos(h.heading);
@@ -470,7 +483,8 @@ export class Shore {
       this.lootSpot(crate, true);
       result = "crate";
     }
-    for (const t of this.walkers) {
+    this.sim.outbox.push({ k: "fx", fx: { k: "swing" } });
+    for (const t of this.heroTargets()) {
       if (t.dead >= 0) continue;
       if (Math.hypot(t.x - x, t.z - z) > HERO_RADIUS + 4 || y < t.y - 2 || y > t.y + 21) continue;
       this.damageWalker(t, wpn.damage * skillEffects(this.sim.save.skills).melee, true);
@@ -482,7 +496,7 @@ export class Shore {
   private meleeHit(attacker: Walker, damage: number, range: number, cone: number) {
     const fx = Math.cos(attacker.heading);
     const fz = Math.sin(attacker.heading);
-    const targets = attacker.kind === "hero" ? this.walkers : this.hero ? [this.hero] : [];
+    const targets = attacker.kind === "hero" ? this.heroTargets() : this.hero ? [this.hero] : [];
     for (const t of targets) {
       if (t.dead >= 0) continue;
       const dx = t.x - attacker.x;
@@ -495,9 +509,10 @@ export class Shore {
 
   private fireGun(w: Walker, weapon: WeaponId, aim: number, byHero: boolean) {
     const wpn = WEAPONS[weapon];
+    const fired: Shot[] = [];
     for (let i = 0; i < wpn.pellets; i++) {
       const a = aim + rand(-wpn.spread, wpn.spread) + (byHero ? 0 : rand(-0.06, 0.06));
-      this.shots.push({
+      fired.push({
         x: w.x + Math.cos(aim) * 8,
         y: w.y + 12,
         z: w.z + Math.sin(aim) * 8,
@@ -510,7 +525,23 @@ export class Shore {
         fire: false,
       });
     }
-    this.sim.events.push({ k: "gunshot", x: w.x, z: w.z, byHero, weapon });
+    this.shots.push(...fired);
+    if (byHero) this.sendShots(weapon, aim, fired);
+    this.sim.events.push({ k: "gunshot", x: w.x, z: w.z, byHero, weapon, aim });
+  }
+
+  private sendShots(weapon: WeaponId | "fire", aim: number, shots: Shot[]) {
+    const r = (n: number) => Math.round(n * 10) / 10;
+    this.sim.outbox.push({
+      k: "fx",
+      fx: { k: "shots", w: weapon, aim: r(aim), b: shots.map((s) => [r(s.x), r(s.y), r(s.z), r(s.vx), r(s.vz), s.range, s.fire ? 1 : 0]) },
+    });
+  }
+
+  /** Who your attacks can hit: the island's guards and bandits, and friends' pirates (not in Blackwater Cove). */
+  private heroTargets() {
+    if (!this.remotes.length) return this.walkers;
+    return [...this.walkers, ...this.remotes.filter((r) => !ISLANDS[r.island]?.haven)];
   }
 
   private updateShots(dt: number) {
@@ -526,7 +557,8 @@ export class Shore {
           this.sim.events.push({ k: "impact", x: s.x, y: s.y, z: s.z, fire: s.fire });
           continue outer;
         }
-        const targets = s.byHero ? this.walkers : this.hero ? [this.hero, ...this.allies] : this.allies;
+        // A friend's bullets are only for show: their game decides what they hit.
+        const targets = s.remote ? [] : s.byHero ? this.heroTargets() : this.hero ? [this.hero, ...this.allies] : this.allies;
         for (const t of targets) {
           if (t.dead >= 0 || Math.hypot(t.x - s.x, t.z - s.z) > (s.fire ? 16 : 9)) continue;
           if (s.fire) this.explode(s.x, s.z, 45, s.damage, true);
@@ -536,7 +568,8 @@ export class Shore {
         }
       }
       if (s.travelled > s.range) {
-        if (s.fire) this.explode(s.x, s.z, 45, s.damage, true);
+        if (s.fire && s.remote) this.sim.events.push({ k: "explosion", x: s.x, z: s.z, radius: 45 });
+        else if (s.fire) this.explode(s.x, s.z, 45, s.damage, true);
         continue;
       }
       keep.push(s);
@@ -546,13 +579,21 @@ export class Shore {
 
   private explode(x: number, z: number, radius: number, damage: number, byHero: boolean) {
     this.sim.events.push({ k: "explosion", x, z, radius });
-    const targets = byHero ? this.walkers : this.hero ? [this.hero] : [];
+    const targets = byHero ? this.heroTargets() : this.hero ? [this.hero] : [];
     for (const t of targets) {
       if (t.dead < 0 && Math.hypot(t.x - x, t.z - z) < radius) this.damageWalker(t, damage, byHero);
     }
   }
 
   private damageWalker(t: Walker, amount: number, byHero: boolean) {
+    if (t.remote) {
+      // A friend: their game takes the damage.
+      if (!byHero || (this.hero && ISLANDS[this.hero.island]?.haven)) return;
+      t.hurt = 0.25;
+      this.sim.events.push({ k: "walkerHit", x: t.x, y: t.y + 14, z: t.z, damage: Math.round(amount) });
+      this.sim.outbox.push({ k: "hit", to: t.remote, dmg: amount, foot: true, fire: false });
+      return;
+    }
     if (t.kind === "hero") {
       this.hurtHero(t, amount, null);
       return;
@@ -641,12 +682,15 @@ export class Shore {
     h.swing = 0;
     const fx = (tx: number, tz: number, m: string = move) =>
       this.sim.events.push({ k: "power", fruit, x: h.x, z: h.z, tx, tz, move: m as typeof move });
-    const shoot = (speed: number, range: number, damage: number, fire: boolean, poison = false) =>
-      this.shots.push({
+    const shoot = (speed: number, range: number, damage: number, fire: boolean, poison = false) => {
+      const shot: Shot = {
         x: h.x, y: h.y + 14, z: h.z, vx: cx * speed, vz: cz * speed,
         travelled: 0, range, damage: damage * pow, byHero: true, fire, poison,
-      });
-    const around = (r: number) => this.walkers.filter((w) => w.dead < 0 && Math.hypot(w.x - h.x, w.z - h.z) < r);
+      };
+      this.shots.push(shot);
+      this.sendShots("fire", aim, [shot]);
+    };
+    const around = (r: number) => this.heroTargets().filter((w) => w.dead < 0 && Math.hypot(w.x - h.x, w.z - h.z) < r);
     const fling = (w: Walker, dist: number) => {
       const a = Math.atan2(w.z - h.z, w.x - h.x);
       const nx = w.x + Math.cos(a) * dist;
@@ -945,7 +989,7 @@ export class Shore {
   private nearestInFront(h: Walker, range: number, cone: number) {
     let best: Walker | null = null;
     let bestD = Infinity;
-    for (const w of this.walkers) {
+    for (const w of this.heroTargets()) {
       if (w.dead >= 0) continue;
       const dx = w.x - h.x;
       const dz = w.z - h.z;
@@ -958,6 +1002,65 @@ export class Shore {
       }
     }
     return best;
+  }
+
+  // ---------------------------------------------------------------- friends ashore
+
+  /** Create or move a friend's pirate to where the network says it is. */
+  placeRemote(peer: string, label: string, st: CrewHero) {
+    let r = this.remotes.find((w) => w.remote === peer);
+    if (!r) {
+      r = this.makeWalker("hero", 0, st.x, st.z, "fists");
+      r.remote = peer;
+      this.remotes.push(r);
+    }
+    r.x = st.x;
+    r.y = st.y;
+    r.z = st.z;
+    r.heading = st.h;
+    r.weapon = WEAPON_ORDER.includes(st.w as WeaponId) ? (st.w as WeaponId) : "fists";
+    r.moving = st.mv;
+    r.swimming = st.swim;
+    r.dead = st.dead;
+    r.hp = st.hp;
+    r.maxHp = st.max;
+    r.label = label;
+    r.island = islandAt(st.x, st.z, 260)?.index ?? r.island;
+    return r;
+  }
+
+  removeRemote(peer: string) {
+    this.remotes = this.remotes.filter((w) => w.remote !== peer);
+  }
+
+  remoteSwing(peer: string) {
+    const r = this.remotes.find((w) => w.remote === peer);
+    if (!r) return;
+    r.swing = 0;
+    this.sim.events.push({ k: "swing", x: r.x, z: r.z, byHero: false });
+  }
+
+  /** A friend fired: show their bullets flying. */
+  addRemoteShots(peer: string, weapon: string, aim: number, shots: number[][]) {
+    const r = this.remotes.find((w) => w.remote === peer);
+    if (!r || !Array.isArray(shots)) return;
+    for (const b of shots.slice(0, 16)) {
+      if (!Array.isArray(b) || b.length < 7 || !b.every(Number.isFinite)) continue;
+      this.shots.push({ x: b[0], y: b[1], z: b[2], vx: b[3], vz: b[4], range: Math.min(b[5], 900), travelled: 0, damage: 0, byHero: false, fire: b[6] === 1, remote: true });
+    }
+    r.swing = 0;
+    if (Number.isFinite(aim)) r.heading = aim;
+    if (weapon !== "fire" && WEAPON_ORDER.includes(weapon as WeaponId)) {
+      this.sim.events.push({ k: "gunshot", x: r.x, z: r.z, byHero: false, weapon: weapon as WeaponId, aim: r.heading });
+    }
+  }
+
+  /** A friend's attack landed on your pirate. */
+  takeHit(from: string, amount: number) {
+    const h = this.hero;
+    if (!h || h.dead >= 0 || ISLANDS[h.island]?.haven) return;
+    this.sim.lastPvp = { by: from, at: this.sim.time };
+    this.hurtHero(h, amount, null);
   }
 
   // ---------------------------------------------------------------- NPCs
