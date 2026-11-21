@@ -57,7 +57,8 @@ import { deleteSave, loadSave, newSave, writeSave, type SaveData } from "@/game/
 import { ProfileButton, ProfileModal } from "@/components/ProfilePanel";
 import { storageWorks, useProfile } from "@/lib/profile";
 import { checkCrew, createCrew } from "@/game/wrathwater/net";
-import { wakeGameServer } from "@/lib/settings";
+import { keyLabel, wakeGameServer } from "@/lib/settings";
+import WrathwaterSettings, { useWwSettings } from "./WrathwaterSettings";
 
 const noSubscribe = () => () => {};
 /** Whether this browser keeps saves (checked in the browser; assumed fine while rendering on the server). */
@@ -75,7 +76,7 @@ function useStorageWorks() {
 }
 
 type Screen = "menu" | "naming" | "playing";
-type Overlay = "none" | "replaced" | "pause" | "shop" | "market" | "tavern" | "sunk" | "defeated" | "king" | "help" | "inventory" | "fruit" | "cheats" | "truename" | "general" | "quest" | "map" | "victory" | "home";
+type Overlay = "none" | "replaced" | "pause" | "settings" | "shop" | "market" | "tavern" | "sunk" | "defeated" | "king" | "help" | "inventory" | "fruit" | "cheats" | "truename" | "general" | "quest" | "map" | "victory" | "home";
 
 const SAVE_KEY = "ww.save.v1";
 
@@ -183,6 +184,7 @@ function TitleMenu({
   const [side, setSide] = useState<"pirate" | "marine">("pirate");
   const [help, setHelp] = useState(false);
   const [account, setAccount] = useState(false);
+  const [settings, setSettings] = useState(false);
   const invite = useInviteCode();
   const [friendsOpen, setFriendsOpen] = useState(false);
   const [inviteDismissed, setInviteDismissed] = useState(false);
@@ -283,9 +285,15 @@ function TitleMenu({
             </MenuButton>
             <MenuButton onClick={() => setFriendsOpen(true)}>Sail with friends</MenuButton>
             <MenuButton onClick={() => setHelp(true)}>How to play</MenuButton>
+            <MenuButton onClick={() => setSettings(true)}>Settings</MenuButton>
           </>
         )}
       </div>
+      {settings && (
+        <Modal wide onClose={() => setSettings(false)}>
+          <WrathwaterSettings onClose={() => setSettings(false)} />
+        </Modal>
+      )}
       {showFriends && (
         <FriendsMenu
           initialCode={inviteDismissed ? "" : invite}
@@ -497,7 +505,8 @@ function HowToPlay() {
         ["X / Y", "Switch Stretch move / awaken"],
         ["☰", "Pause (takes you out of VR)"],
       ])}
-      <p className="mt-3 text-xs text-zinc-400">On a phone or tablet: the stick on the left moves, drag anywhere to look, and the buttons on the right do the rest.</p>
+      <p className="mt-3 text-xs text-zinc-400">These are the default keys: change them in Settings.</p>
+      <p className="mt-1 text-xs text-zinc-400">On a phone or tablet: the stick on the left moves, drag anywhere to look, and the buttons on the right do the rest.</p>
     </div>
   );
 }
@@ -713,6 +722,7 @@ function Voyage({ save, friends, onQuit }: { save: SaveData; friends: string | n
               Play in VR
             </PanelButton>
           )}
+          <PanelButton onClick={() => setOverlay("settings")}>Settings (keys, graphics, sound)</PanelButton>
           <PanelButton onClick={() => setOverlay("help")}>How to play</PanelButton>
           <PanelButton
             onClick={() => {
@@ -722,6 +732,11 @@ function Voyage({ save, friends, onQuit }: { save: SaveData; friends: string | n
           >
             {friends ? "Save & leave your friends' sea" : <>Save &amp; quit to menu</>}
           </PanelButton>
+        </Modal>
+      )}
+      {overlay === "settings" && (
+        <Modal wide onClose={() => setOverlay("pause")}>
+          <WrathwaterSettings onClose={() => setOverlay("pause")} />
         </Modal>
       )}
       {overlay === "help" && (
@@ -911,6 +926,7 @@ function Hud({ hud, touch, onSkipTutorial }: { hud: HudState; touch: boolean; on
           {hud.hidden ? "Hidden in smoke" : hud.inHaven ? "Safe in Blackwater Cove" : hud.stars > 0 ? "Marines hunting you" : "Not wanted"}
         </p>
         <p className="mt-2 text-lg font-bold text-amber-300 drop-shadow">{hud.gold.toLocaleString("en-US")} gold</p>
+        {hud.fps !== null && <p className="font-mono text-xs text-zinc-300 drop-shadow">{hud.fps} FPS</p>}
         {hud.friends && <FriendsList friends={hud.friends} />}
         <div className="ml-auto mt-2 w-44">
           <p className="text-xs font-bold uppercase tracking-widest text-sky-300 drop-shadow">
@@ -1070,6 +1086,7 @@ function Bar({ frac, color }: { frac: number; color: string }) {
 }
 
 function ShipPanel({ hud, touch }: { hud: HudState; touch: boolean }) {
+  const K = useWwSettings().keys;
   const hpFrac = hud.maxHp ? hud.hp / hud.maxHp : 0;
   return (
     <div className={`pointer-events-none absolute bottom-4 left-4 w-64 rounded-xl bg-black/60 p-3 ring-1 ring-white/10 backdrop-blur ${touch ? "origin-bottom-left scale-75" : ""}`}>
@@ -1099,8 +1116,8 @@ function ShipPanel({ hud, touch }: { hud: HudState; touch: boolean }) {
         </span>
       </div>
       <div className="mt-3 grid grid-cols-2 gap-2 text-[10px] uppercase tracking-widest text-zinc-400">
-        <ReloadBar label="Port (Q)" frac={hud.reload.port} active={hud.aimSide === -1} />
-        <ReloadBar label="Starboard (E)" frac={hud.reload.starboard} active={hud.aimSide === 1} />
+        <ReloadBar label={`Port (${keyLabel(K.fireLeft)})`} frac={hud.reload.port} active={hud.aimSide === -1} />
+        <ReloadBar label={`Starboard (${keyLabel(K.fireRight)})`} frac={hud.reload.starboard} active={hud.aimSide === 1} />
       </div>
     </div>
   );
@@ -1196,20 +1213,21 @@ function PowerBadge({ fruit }: { fruit: NonNullable<HudState["fruit"]> }) {
 }
 
 function Prompt({ hud }: { hud: HudState }) {
+  const K = useWwSettings().keys;
   let key = "";
   let label = "";
   let progress = 0;
   let hold = false;
   if (hud.mode === "ship") {
     if (hud.boardable) {
-      key = "F";
+      key = keyLabel(K.shore);
       label = `Board and loot the ${hud.boardable}`;
     } else if (hud.landing) {
-      key = "F";
+      key = keyLabel(K.shore);
       label = `Dock at ${hud.landing}`;
     }
   } else if (hud.prompt) {
-    key = hud.prompt.key === "board" ? "F / E" : "E";
+    key = hud.prompt.key === "board" ? `${keyLabel(K.shore)} / ${keyLabel(K.interact)}` : keyLabel(K.interact);
     label = hud.prompt.label;
     hold = hud.prompt.hold > 0;
     progress = hud.prompt.progress;
@@ -1231,6 +1249,12 @@ function Prompt({ hud }: { hud: HudState }) {
       )}
     </div>
   );
+}
+
+/** An item's key, as you've bound it in Settings. */
+function ItemKey({ id, fallback }: { id: string; fallback: string }) {
+  const keys = useWwSettings().keys as Record<string, string>;
+  return <>{keys[id] ? keyLabel(keys[id]) : fallback}</>;
 }
 
 function ReloadBar({ label, frac, active }: { label: string; frac: number; active: boolean }) {
@@ -1507,7 +1531,7 @@ function ItemsSection({ engine, refresh }: { engine: WrathwaterEngine; refresh: 
                 <span className="text-lg font-black">{save.items[id]}</span>
               </div>
               <p className="text-[11px] text-zinc-400">
-                {it.description} Key: {it.key}.
+                {it.description} Key: <ItemKey id={id} fallback={it.key} />.
               </p>
               <div className="mt-auto flex gap-1 pt-2">
                 <button

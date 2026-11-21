@@ -32,6 +32,7 @@ import {
   type ShipVisual,
 } from "./models";
 import { forward, sideNormal, type Sim, type SimEvent, type Side } from "./sim";
+import { getWwSettings, pixelRatioFor, type WwSettings } from "./settings";
 import { HAVEN, ISLANDS, VOLCANO, WAVES, groundHeight, hillProfile, islandAt, waveHeight, waveState } from "./world";
 
 /** What's on your island, as a key that changes when you buy it or build on it. */
@@ -436,6 +437,10 @@ export class SeaRenderer {
   private effects = new Effects();
   private aimMarker: THREE.Mesh;
   private shake = 0;
+  /** From Settings: bloom on or off, how far the haze starts (x normal), and the field of view. */
+  private bloomOn = true;
+  private fogScale = 1;
+  private fovBase = 60;
   /** Name tags over friends' ships and pirates. */
   private tags = new Map<string, { sprite: THREE.Sprite; text: string }>();
   private matrix = new THREE.Matrix4();
@@ -450,8 +455,9 @@ export class SeaRenderer {
   night = 0;
 
   constructor(private container: HTMLElement) {
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    const settings = getWwSettings();
+    this.renderer = new THREE.WebGLRenderer({ antialias: settings.antialias, powerPreference: "high-performance" });
+    this.renderer.setPixelRatio(pixelRatioFor(settings.resolution));
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     container.appendChild(this.renderer.domElement);
     this.renderer.domElement.style.display = "block";
@@ -581,6 +587,18 @@ export class SeaRenderer {
     this.glow.material.uniforms.uScale.value = scale;
   }
 
+  /** Apply graphics settings (resolution, bloom, view distance, field of view). Smoothing needs a new voyage. */
+  applySettings(s: WwSettings) {
+    const ratio = pixelRatioFor(s.resolution);
+    if (Math.abs(ratio - this.renderer.getPixelRatio()) > 0.001) {
+      this.renderer.setPixelRatio(ratio);
+      this.resize();
+    }
+    this.bloomOn = s.bloom;
+    this.fogScale = s.viewDistance;
+    this.fovBase = s.fov;
+  }
+
   dispose() {
     this.composer.dispose();
     this.renderer.dispose();
@@ -621,7 +639,8 @@ export class SeaRenderer {
     }
     this.placeCamera(sim, view, dt);
     this.placeAimMarker(sim, view);
-    this.composer.render(dt);
+    if (this.bloomOn) this.composer.render(dt);
+    else this.renderer.render(this.scene, this.camera);
   }
 
   /** Run the game loop through the renderer, so it keeps going inside a VR headset. */
@@ -970,8 +989,8 @@ export class SeaRenderer {
     // Fog and storms close in.
     const near = kind === "fog" ? 120 : kind === "storm" ? 300 : 650;
     const far = kind === "fog" ? 900 : kind === "storm" ? 1500 : kind === "rain" ? 2200 : 2700;
-    this.fog.near = 650 + (near - 650) * a;
-    this.fog.far = 2700 + (far - 2700) * a;
+    this.fog.near = (650 + (near - 650) * a) * this.fogScale;
+    this.fog.far = Math.min(3300, (2700 + (far - 2700) * a) * this.fogScale);
     this.skyUniforms.uHorizon.value.lerp(grey, gloom * a);
     this.skyUniforms.uZenith.value.lerp(new THREE.Color(0.12, 0.13, 0.16), gloom * a);
     this.sun.intensity *= 1 - gloom * a * 0.7;
@@ -1831,7 +1850,7 @@ export class SeaRenderer {
       this.camPos.copy(eye);
       this.camTarget.copy(eye);
       this.camReady = false;
-      const fov = 72 + fovBoost;
+      const fov = this.fovBase + 12 + fovBoost;
       if (Math.abs(this.camera.fov - fov) > 0.05) {
         this.camera.fov += (fov - this.camera.fov) * Math.min(1, dt * 3);
         this.camera.updateProjectionMatrix();
@@ -1899,7 +1918,7 @@ export class SeaRenderer {
     }
     this.camera.position.copy(shook);
     this.camera.lookAt(this.camTarget);
-    const fov = 60 + fovBoost;
+    const fov = this.fovBase + fovBoost;
     if (Math.abs(this.camera.fov - fov) > 0.05) {
       this.camera.fov += (fov - this.camera.fov) * Math.min(1, dt * 3);
       this.camera.updateProjectionMatrix();

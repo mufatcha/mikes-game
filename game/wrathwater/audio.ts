@@ -4,6 +4,13 @@ export class SeaAudio {
   private master: GainNode | null = null;
   private noise: AudioBuffer | null = null;
   private ambience: GainNode | null = null;
+  private volume = 1;
+
+  /** Master volume, 0 .. 1 (from Settings). */
+  setVolume(v: number) {
+    this.volume = Math.max(0, Math.min(1, v));
+    if (this.master && this.ctx) this.master.gain.setTargetAtTime(0.55 * this.volume, this.ctx.currentTime, 0.05);
+  }
 
   /** Must be called from a click or key press before sound can play. */
   unlock() {
@@ -15,7 +22,7 @@ export class SeaAudio {
       }
       const ctx = this.ctx;
       this.master = ctx.createGain();
-      this.master.gain.value = 0.55;
+      this.master.gain.value = 0.55 * this.volume;
       this.master.connect(ctx.destination);
       const len = ctx.sampleRate * 2;
       this.noise = ctx.createBuffer(1, len, ctx.sampleRate);

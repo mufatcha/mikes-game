@@ -28,6 +28,7 @@ import type { PanelRow } from "./panel";
 import { giverName, makeQuest, type Quest } from "./quests";
 import { HOME_BUILDINGS, HOME_ISLAND, HOME_PRICE, type HomeBuildingId } from "./home";
 import { SeaAudio } from "./audio";
+import { getWwSettings, subscribeWwSettings, type WwSettings } from "./settings";
 import { CREW_STATE_HZ } from "@/shared/wrathwater";
 import { CrewLink, type CrewInbox } from "./net";
 import {
@@ -198,6 +199,8 @@ export interface HudState {
   hidden: boolean;
   compass: { heading: number; markers: CompassMarker[] };
   night: number;
+  /** Frames per second, when Settings shows it. */
+  fps: number | null;
   /** Sailing with friends: the invite code and who's out there. */
   friends: {
     code: string;
@@ -313,6 +316,12 @@ export class WrathwaterEngine {
   private lastNoAmmo = -99;
   private cleanup: (() => void) | null = null;
   private downReported = false;
+  /** Settings: key bindings, mouse and sound (graphics go to the renderer). */
+  private settings: WwSettings = getWwSettings();
+  private unsubSettings: (() => void) | null = null;
+  private fpsFrames = 0;
+  private fpsTime = 0;
+  private fps = 0;
   /** Friends sailing the same sea, or null when sailing alone. */
   readonly friends: CrewLink | null;
   private friendsTimer = 0;
@@ -328,6 +337,8 @@ export class WrathwaterEngine {
     this.renderer = new SeaRenderer(container);
     this.friends = friendsCode ? new CrewLink(friendsCode, save.captain) : null;
     this.attachInput();
+    this.applySettings();
+    this.unsubSettings = subscribeWwSettings(() => this.applySettings());
     try {
       const v = localStorage.getItem(VIEW_KEY);
       if (v) this.firstPerson = v !== "third";
@@ -349,10 +360,17 @@ export class WrathwaterEngine {
     this.renderer.setLoop(null);
     this.renderer.endVr();
     this.cleanup?.();
+    this.unsubSettings?.();
     this.friends?.close();
     this.save();
     this.audio.dispose();
     this.renderer.dispose();
+  }
+
+  private applySettings() {
+    this.settings = getWwSettings();
+    this.renderer.applySettings(this.settings);
+    this.audio.setVolume(this.settings.volume);
   }
 
   setPaused(paused: boolean) {
@@ -1264,6 +1282,13 @@ export class WrathwaterEngine {
       this.renderer.vrMapDrawn();
     }
     this.drawMinimap();
+    this.fpsFrames++;
+    this.fpsTime += dt;
+    if (this.fpsTime >= 0.5) {
+      this.fps = Math.round(this.fpsFrames / this.fpsTime);
+      this.fpsFrames = 0;
+      this.fpsTime = 0;
+    }
     this.hudTimer += dt;
     if (this.hudTimer > 0.08) {
       this.hudTimer = 0;
@@ -1302,12 +1327,13 @@ export class WrathwaterEngine {
 
   private applyControls() {
     const k = this.keys;
+    const K = this.settings.keys;
     const inp = this.sim.input;
     inp.aimYaw = this.camYaw;
     if (this.sim.mode === "ship") {
       let rudder = this.touchMove.x + this.padMove.x;
-      if (k.has("KeyA") || k.has("ArrowLeft")) rudder -= 1;
-      if (k.has("KeyD") || k.has("ArrowRight")) rudder += 1;
+      if (k.has(K.left) || k.has("ArrowLeft")) rudder -= 1;
+      if (k.has(K.right) || k.has("ArrowRight")) rudder += 1;
       // In VR you steer with your hands on the wheel: it stays where you leave it.
       if (this.renderer.inVr) rudder = this.helmWheel / WHEEL_LOCK;
       inp.sails = this.sails;
@@ -1316,10 +1342,10 @@ export class WrathwaterEngine {
     } else {
       let fwd = this.touchMove.y + this.padMove.y;
       let side = this.touchMove.x + this.padMove.x;
-      if (k.has("KeyW") || k.has("ArrowUp")) fwd += 1;
-      if (k.has("KeyS") || k.has("ArrowDown")) fwd -= 1;
-      if (k.has("KeyA") || k.has("ArrowLeft")) side -= 1;
-      if (k.has("KeyD") || k.has("ArrowRight")) side += 1;
+      if (k.has(K.forward) || k.has("ArrowUp")) fwd += 1;
+      if (k.has(K.back) || k.has("ArrowDown")) fwd -= 1;
+      if (k.has(K.left) || k.has("ArrowLeft")) side -= 1;
+      if (k.has(K.right) || k.has("ArrowRight")) side += 1;
       const c = Math.cos(this.footYaw);
       const s = Math.sin(this.footYaw);
       inp.moveX = c * fwd - s * side;
@@ -1329,12 +1355,12 @@ export class WrathwaterEngine {
         inp.moveX /= len;
         inp.moveZ /= len;
       }
-      inp.sprint = k.has("ShiftLeft") || k.has("ShiftRight") || this.anyHeld("sprint");
+      inp.sprint = k.has(K.sprint) || (K.sprint === "ShiftLeft" && k.has("ShiftRight")) || this.anyHeld("sprint");
       inp.attackHeld = this.mouseLeft || this.anyHeld("attack");
       inp.aiming = this.mouseRight || this.anyHeld("aim");
       if (inp.attackHeld) inp.attack = true;
     }
-    inp.interactHeld = k.has("KeyE") || this.anyHeld("interact");
+    inp.interactHeld = k.has(K.interact) || this.anyHeld("interact");
     inp.firstPerson = this.firstPerson || this.renderer.inVr;
   }
 
@@ -2522,6 +2548,7 @@ export class WrathwaterEngine {
       hidden: sim.hidden,
       compass: { heading: yaw, markers },
       night: this.renderer.night,
+      fps: this.settings.showFps ? this.fps : null,
       friends: this.friendsHud(),
     };
     this.lastHud = hud;
@@ -2800,7 +2827,8 @@ export class WrathwaterEngine {
         this.cb.onPauseRequest();
         return;
       }
-      if (e.code === "Tab" || e.code === "KeyI") {
+      const K = this.settings.keys;
+      if (e.code === "Tab" || e.code === K.inventory) {
         e.preventDefault();
         if (!e.repeat) {
           this.releasePointer();
@@ -2814,38 +2842,38 @@ export class WrathwaterEngine {
       }
       const sim = this.sim;
       const foot = sim.mode === "foot";
-      if (e.code === "KeyR") sim.input.ability = true;
-      else if (e.code === "KeyT") sim.cycleMove();
-      else if (e.code === "KeyG") this.press("bomb");
-      else if (e.code === "KeyH") this.press("tonic");
-      else if (e.code === "KeyX") this.press("smoke");
-      else if (e.code === "KeyN") this.press("eat");
-      else if (e.code === "KeyM") this.press("map");
-      else if (e.code === "KeyP") this.toggleView();
-      else if (e.code === "KeyV") {
+      if (e.code === K.power) sim.input.ability = true;
+      else if (e.code === K.nextMove) sim.cycleMove();
+      else if (e.code === K.bomb) this.press("bomb");
+      else if (e.code === K.tonic) this.press("tonic");
+      else if (e.code === K.smoke) this.press("smoke");
+      else if (e.code === K.eat) this.press("eat");
+      else if (e.code === K.map) this.press("map");
+      else if (e.code === K.view) this.toggleView();
+      else if (e.code === K.awaken) {
         if (!sim.awaken() && sim.canAwaken && !sim.awakened) this.notice("The awakening is still resting.", "info");
       }
-      else if (e.code === "KeyE") sim.input.interact = true;
+      else if (e.code === K.interact) sim.input.interact = true;
+      // Space would scroll the page.
+      if (e.code === "Space") e.preventDefault();
       if (!foot) {
-        if (e.code === "KeyW" || e.code === "ArrowUp") this.sails = Math.min(3, this.sails + 1);
-        else if (e.code === "KeyS" || e.code === "ArrowDown") this.sails = Math.max(0, this.sails - 1);
-        else if (e.code === "KeyQ") sim.input.fire = -1;
-        else if (e.code === "KeyE") sim.input.fire = 1;
-        else if (e.code === "Space") {
-          e.preventDefault();
+        if (e.code === K.forward || e.code === "ArrowUp") this.sails = Math.min(3, this.sails + 1);
+        else if (e.code === K.back || e.code === "ArrowDown") this.sails = Math.max(0, this.sails - 1);
+        else if (e.code === K.fireLeft) sim.input.fire = -1;
+        else if (e.code === K.fireRight) sim.input.fire = 1;
+        else if (e.code === K.fireAimed) {
           if (this.aimSide !== null) sim.input.fire = this.aimSide;
-        } else if (e.code === "KeyF") {
+        } else if (e.code === K.shore) {
           if (sim.boardShip()) this.sails = 0;
           else if (sim.shore.goAshore()) this.sails = 0;
-        } else if (e.code === "KeyC") this.shipYaw = 0;
+        } else if (e.code === K.recenter) this.shipYaw = 0;
       } else {
-        if (e.code === "KeyF") sim.shore.board();
-        else if (e.code === "Space") e.preventDefault();
+        if (e.code === K.shore) sim.shore.board();
         else if (e.code.startsWith("Digit")) {
           // 1 to 9, then 0 for the tenth.
           const w = WEAPON_ORDER[(Number(e.code.slice(5)) + 9) % 10];
           if (w) this.equip(w);
-        } else if (e.code === "KeyQ") {
+        } else if (e.code === K.nextWeapon) {
           const owned = WEAPON_ORDER.filter((w) => w === "fists" || sim.save.weapons.includes(w));
           this.equip(owned[(owned.indexOf(sim.save.equipped) + 1) % owned.length]);
         }
@@ -2856,7 +2884,8 @@ export class WrathwaterEngine {
     const onMouseMove = (e: MouseEvent) => {
       if (document.pointerLockElement !== el || this.paused) return;
       this.inputMode = "mouse";
-      this.look(e.movementX * MOUSE_SENSITIVITY, e.movementY * MOUSE_SENSITIVITY);
+      const sens = MOUSE_SENSITIVITY * this.settings.sensitivity;
+      this.look(e.movementX * sens, e.movementY * sens * (this.settings.invertY ? -1 : 1));
     };
     const onMouseDown = (e: MouseEvent) => {
       if (this.paused) return;
