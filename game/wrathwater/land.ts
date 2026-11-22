@@ -62,6 +62,19 @@ function makeShared() {
     trunkGeo,
     frondGeo,
     rockGeo: new THREE.DodecahedronGeometry(1, 1),
+    // A tuft: three crossed blades of grass; a flower: a stem with a bright head.
+    tuftGeo: (() => {
+      const g = new THREE.ConeGeometry(1.4, 4.5, 4, 1, true);
+      g.translate(0, 2.25, 0);
+      return g;
+    })(),
+    tuftMat: new THREE.MeshStandardMaterial({ color: "#4d8a3a", roughness: 1, side: THREE.DoubleSide }),
+    flowerGeo: (() => {
+      const g = new THREE.SphereGeometry(0.9, 6, 4);
+      g.translate(0, 3.2, 0);
+      return g;
+    })(),
+    flowerMat: new THREE.MeshStandardMaterial({ color: "#f472b6", emissive: new THREE.Color("#7a1f4a"), roughness: 0.6 }),
   };
 }
 
@@ -153,10 +166,33 @@ export function buildIsland(isl: Island, home?: HomeState): THREE.Group {
     if (isl === HOME_ISLAND && home) group.add(buildHomeIsland(isl, home));
   }
 
+  // Grass tufts and flowers scattered over the hill (not on a volcano's bare rock).
+  const tufts: THREE.Matrix4[] = [];
+  const flowers: THREE.Matrix4[] = [];
+  if (isl.kind !== "volcano") {
+    const r = rng(isl.seed + 17);
+    const n = Math.round(isl.hill.r * 1.4);
+    for (let i = 0; i < n; i++) {
+      const a = r() * Math.PI * 2;
+      const d = Math.sqrt(r()) * isl.hill.r * 0.95;
+      const x = isl.hill.x + Math.cos(a) * d;
+      const z = isl.hill.z + Math.sin(a) * d;
+      const y = groundY(isl, x, z);
+      if (isl.buildings.some((b) => Math.abs(x - b.x) < b.w / 2 + 4 && Math.abs(z - b.z) < b.d / 2 + 4)) continue;
+      e.set(0, r() * Math.PI, 0);
+      q.setFromEuler(e);
+      const s = 0.7 + r() * 0.8;
+      m.compose(new THREE.Vector3(x, y, z), q, sc.set(s, s * (0.8 + r() * 0.6), s));
+      (r() < 0.12 ? flowers : tufts).push(m.clone());
+    }
+  }
+
   for (const [geo, mat, list] of [
     [trunkGeo, trunkMat, trunks],
     [frondGeo, leafMat, fronds],
     [rockGeo, rockMat, rocks],
+    [shared.tuftGeo, shared.tuftMat, tufts],
+    [shared.flowerGeo, shared.flowerMat, flowers],
   ] as const) {
     if (!list.length) continue;
     const inst = new THREE.InstancedMesh(geo, mat, list.length);
@@ -174,7 +210,7 @@ function volcanicRock() {
 
 /** Free an island built by buildIsland (its own shapes and materials; shared ones and textures stay). */
 export function disposeIsland(g: THREE.Group) {
-  const keep = shared ? new Set<unknown>([shared.sand, shared.grass, shared.rockMat, shared.trunkMat, shared.leafMat, shared.trunkGeo, shared.frondGeo, shared.rockGeo, windowMat, doorMat, lampMat, rockCache]) : new Set();
+  const keep = shared ? new Set<unknown>([shared.sand, shared.grass, shared.rockMat, shared.trunkMat, shared.leafMat, shared.trunkGeo, shared.frondGeo, shared.rockGeo, shared.tuftGeo, shared.tuftMat, shared.flowerGeo, shared.flowerMat, windowMat, doorMat, lampMat, rockCache]) : new Set();
   g.traverse((o) => {
     if (o instanceof THREE.InstancedMesh) {
       o.dispose();

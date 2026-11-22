@@ -132,7 +132,11 @@ export type PuffKind =
   | "iron";
 
 /** The particle recipes, shared by every effect. */
+/** How many particles effects make (from Settings: fewer on slower machines). */
+export const fxState = { density: 1 };
+
 export function puff(smoke: ParticleLayer, glow: ParticleLayer, kind: PuffKind, x: number, y: number, z: number, vx = 0, vz = 0) {
+  if (fxState.density < 1 && Math.random() > fxState.density) return;
   const r = Math.random;
   switch (kind) {
     case "aura": {

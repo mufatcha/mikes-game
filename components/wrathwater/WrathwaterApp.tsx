@@ -25,6 +25,7 @@ import {
 } from "@/game/wrathwater/data";
 import type { HudState, Notice, WrathwaterEngine } from "@/game/wrathwater/engine";
 import WrathwaterTouch from "./WrathwaterTouch";
+import WrathwaterSettings from "./WrathwaterSettings";
 import { PAD_BACK_EVENT, setPadGameplay } from "@/lib/gamepad";
 import {
   FRUITS,
@@ -64,7 +65,7 @@ function useStorageWorks() {
 }
 
 type Screen = "menu" | "naming" | "playing";
-type Overlay = "none" | "replaced" | "pause" | "shop" | "market" | "tavern" | "sunk" | "defeated" | "king" | "help" | "inventory" | "fruit" | "cheats" | "truename" | "general" | "quest" | "map" | "victory" | "home";
+type Overlay = "none" | "replaced" | "pause" | "shop" | "market" | "tavern" | "sunk" | "defeated" | "king" | "help" | "inventory" | "fruit" | "cheats" | "truename" | "general" | "quest" | "map" | "victory" | "home" | "settings";
 
 const SAVE_KEY = "ww.save.v1";
 
@@ -142,6 +143,7 @@ function TitleMenu({
   const [name, setName] = useState("");
   const [side, setSide] = useState<"pirate" | "marine">("pirate");
   const [help, setHelp] = useState(false);
+  const [settings, setSettings] = useState(false);
   const [account, setAccount] = useState(false);
   return (
     <main className="relative flex min-h-screen flex-col items-center justify-center overflow-hidden bg-black px-4 py-10">
@@ -237,9 +239,11 @@ function TitleMenu({
               New voyage
             </MenuButton>
             <MenuButton onClick={() => setHelp(true)}>How to play</MenuButton>
+            <MenuButton onClick={() => setSettings(true)}>Settings</MenuButton>
           </>
         )}
       </div>
+      {settings && <WrathwaterSettings onClose={() => setSettings(false)} />}
       {help && (
         <Modal onClose={() => setHelp(false)}>
           <HowToPlay />
@@ -570,6 +574,7 @@ function Voyage({ save, onQuit }: { save: SaveData; onQuit: () => void }) {
               Play in VR
             </PanelButton>
           )}
+          <PanelButton onClick={() => setOverlay("settings")}>Settings (graphics, keys, sound)</PanelButton>
           <PanelButton onClick={() => setOverlay("help")}>How to play</PanelButton>
           <PanelButton
             onClick={() => {
@@ -590,6 +595,7 @@ function Voyage({ save, onQuit }: { save: SaveData; onQuit: () => void }) {
         </Modal>
       )}
       {overlay === "inventory" && engine && <Inventory engine={engine} onClose={resume} />}
+      {overlay === "settings" && <WrathwaterSettings onClose={() => setOverlay("pause")} />}
       {overlay === "cheats" && engine && <CheatMenu engine={engine} onClose={resume} />}
       {overlay === "shop" && engine && <Shipwright engine={engine} onClose={resume} />}
       {overlay === "market" && engine && <BlackMarket engine={engine} onClose={resume} />}
@@ -711,6 +717,9 @@ function Hud({ hud, touch, onSkipTutorial }: { hud: HudState; touch: boolean; on
   return (
     <>
       <Compass hud={hud} />
+      {hud.fps !== null && (
+        <p className="pointer-events-none absolute bottom-2 right-2 z-10 rounded bg-black/60 px-2 py-0.5 font-mono text-xs text-emerald-300">{hud.fps} fps</p>
+      )}
       {hud.boss && (
         <div className="pointer-events-none absolute left-1/2 top-16 z-10 w-[min(90vw,34rem)] -translate-x-1/2 text-center">
           <p className="font-serif text-sm font-bold uppercase tracking-widest text-red-300 drop-shadow">{hud.boss.name}</p>

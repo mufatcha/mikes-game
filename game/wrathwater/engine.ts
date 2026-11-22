@@ -27,6 +27,7 @@ import { STORE_NAMES } from "./foot";
 import type { PanelRow } from "./panel";
 import { giverName, makeQuest, type Quest } from "./quests";
 import { HOME_BUILDINGS, HOME_ISLAND, HOME_PRICE, type HomeBuildingId } from "./home";
+import { loadSettings, onSettings, type KeyAction, type WwSettings } from "./settings";
 import { SeaAudio } from "./audio";
 import {
   FRUITS,
@@ -166,6 +167,8 @@ export interface HudState {
   food: { count: number; spoiled: number };
   /** The quest you're on. */
   quest: { title: string; progress: number; count: number } | null;
+  /** Frames a second, when the counter is switched on in Settings. */
+  fps: number | null;
   /** The tutorial step to show (null once it's done or skipped). */
   tutorial: { step: number; total: number; text: string } | null;
   /** Your ship's size and how well she's manned (people aboard counts you). */
@@ -290,6 +293,10 @@ export class WrathwaterEngine {
   private paused = false;
   private hudTimer = 0;
   private saveTimer = 0;
+  /** Your settings (graphics, keys, sound), and a smoothed frame rate for the counter. */
+  private settings: WwSettings = loadSettings();
+  private unsubSettings: (() => void) | null = null;
+  private fps = 60;
   /** What this game last saved, so a save written by another tab can be spotted. */
   private lastWritten: string | null = (() => {
     try {
@@ -321,6 +328,8 @@ export class WrathwaterEngine {
     } catch {
       // Storage blocked: first person.
     }
+    this.applySettings(this.settings);
+    this.unsubSettings = onSettings((s) => this.applySettings(s));
     this.last = performance.now();
     // The renderer runs the loop, so it keeps going inside a VR headset.
     this.renderer.setLoop(this.frame);
@@ -331,7 +340,25 @@ export class WrathwaterEngine {
     }
   }
 
+  /** Put new settings into effect straight away. */
+  applySettings(s: WwSettings) {
+    this.settings = s;
+    this.renderer.applySettings(s);
+    this.audio.setVolumes(s.volume, s.sfx, s.ambience);
+  }
+
+  /** Is this key bound to that action? */
+  private isKey(code: string, a: KeyAction) {
+    return this.settings.keys[a].includes(code);
+  }
+
+  /** Is any key for that action held down? */
+  private keyHeld(a: KeyAction) {
+    return this.settings.keys[a].some((k) => this.keys.has(k));
+  }
+
   dispose() {
+    this.unsubSettings?.();
     this.renderer.setLoop(null);
     this.renderer.endVr();
     this.cleanup?.();
@@ -1209,8 +1236,10 @@ export class WrathwaterEngine {
   // ---------------------------------------------------------------- loop
 
   private frame = (now: number) => {
-    const dt = Math.min(0.1, Math.max(0, (now - this.last) / 1000));
+    const raw = Math.max(0, (now - this.last) / 1000);
+    const dt = Math.min(0.1, raw);
     this.last = now;
+    if (raw > 0) this.fps += (1 / raw - this.fps) * 0.05;
     this.pollPad(dt);
     this.pollVr();
     this.updateHelm(dt);
@@ -1279,8 +1308,8 @@ export class WrathwaterEngine {
     inp.aimYaw = this.camYaw;
     if (this.sim.mode === "ship") {
       let rudder = this.touchMove.x + this.padMove.x;
-      if (k.has("KeyA") || k.has("ArrowLeft")) rudder -= 1;
-      if (k.has("KeyD") || k.has("ArrowRight")) rudder += 1;
+      if (this.keyHeld("left")) rudder -= 1;
+      if (this.keyHeld("right")) rudder += 1;
       // In VR you steer with your hands on the wheel: it stays where you leave it.
       if (this.renderer.inVr) rudder = this.helmWheel / WHEEL_LOCK;
       inp.sails = this.sails;
@@ -1289,10 +1318,10 @@ export class WrathwaterEngine {
     } else {
       let fwd = this.touchMove.y + this.padMove.y;
       let side = this.touchMove.x + this.padMove.x;
-      if (k.has("KeyW") || k.has("ArrowUp")) fwd += 1;
-      if (k.has("KeyS") || k.has("ArrowDown")) fwd -= 1;
-      if (k.has("KeyA") || k.has("ArrowLeft")) side -= 1;
-      if (k.has("KeyD") || k.has("ArrowRight")) side += 1;
+      if (this.keyHeld("forward")) fwd += 1;
+      if (this.keyHeld("back")) fwd -= 1;
+      if (this.keyHeld("left")) side -= 1;
+      if (this.keyHeld("right")) side += 1;
       const c = Math.cos(this.footYaw);
       const s = Math.sin(this.footYaw);
       inp.moveX = c * fwd - s * side;
@@ -1302,12 +1331,13 @@ export class WrathwaterEngine {
         inp.moveX /= len;
         inp.moveZ /= len;
       }
-      inp.sprint = k.has("ShiftLeft") || k.has("ShiftRight") || this.anyHeld("sprint");
+      inp.sprint = this.keyHeld("sprint") || this.anyHeld("sprint");
       inp.attackHeld = this.mouseLeft || this.anyHeld("attack");
       inp.aiming = this.mouseRight || this.anyHeld("aim");
       if (inp.attackHeld) inp.attack = true;
     }
-    inp.interactHeld = k.has("KeyE") || this.anyHeld("interact");
+    inp.interactHeld = (this.sim.mode === "foot" && this.keyHeld("interact")) || this.anyHeld("interact");
+    void k;
     inp.firstPerson = this.firstPerson || this.renderer.inVr;
   }
 
@@ -1412,6 +1442,8 @@ export class WrathwaterEngine {
 
   /** Turn the view by an amount (mouse, touch drag or stick). */
   look(dx: number, dy: number) {
+    dx *= this.settings.sensitivity;
+    dy *= this.settings.sensitivity * (this.settings.invertY ? -1 : 1);
     if (this.sim.mode === "foot") this.footYaw += dx;
     else {
       this.shipYaw += dx;
@@ -2261,6 +2293,7 @@ export class WrathwaterEngine {
             count: sim.save.quest.count,
           }
         : null,
+      fps: this.settings.showFps ? Math.round(this.fps) : null,
       tutorial: sim.save.tutorial >= 0 ? { step: sim.save.tutorial, total: TUTORIAL_STEPS, text: this.tutorialText(sim.save.tutorial) } : null,
       ship: (() => {
         const t = shipTier(sim.save.shipTier);
@@ -2561,7 +2594,7 @@ export class WrathwaterEngine {
         this.cb.onPauseRequest();
         return;
       }
-      if (e.code === "Tab" || e.code === "KeyI") {
+      if (this.isKey(e.code, "inventory")) {
         e.preventDefault();
         if (!e.repeat) {
           this.releasePointer();
@@ -2575,38 +2608,36 @@ export class WrathwaterEngine {
       }
       const sim = this.sim;
       const foot = sim.mode === "foot";
-      if (e.code === "KeyR") sim.input.ability = true;
-      else if (e.code === "KeyT") sim.cycleMove();
-      else if (e.code === "KeyG") this.press("bomb");
-      else if (e.code === "KeyH") this.press("tonic");
-      else if (e.code === "KeyX") this.press("smoke");
-      else if (e.code === "KeyN") this.press("eat");
-      else if (e.code === "KeyM") this.press("map");
-      else if (e.code === "KeyP") this.toggleView();
-      else if (e.code === "KeyV") {
-        if (!sim.awaken() && sim.canAwaken && !sim.awakened) this.notice("The awakening is still resting.", "info");
-      }
-      else if (e.code === "KeyE") sim.input.interact = true;
+      const is = (a: KeyAction) => this.isKey(e.code, a);
+      if (is("power")) sim.input.ability = true;
+      if (is("switchMove")) sim.cycleMove();
+      if (is("bomb")) this.press("bomb");
+      if (is("tonic")) this.press("tonic");
+      if (is("smoke")) this.press("smoke");
+      if (is("eat")) this.press("eat");
+      if (is("map")) this.press("map");
+      if (is("view")) this.toggleView();
+      if (is("awaken") && !sim.awaken() && sim.canAwaken && !sim.awakened) this.notice("The awakening is still resting.", "info");
+      if (e.code === "Space") e.preventDefault();
       if (!foot) {
-        if (e.code === "KeyW" || e.code === "ArrowUp") this.sails = Math.min(3, this.sails + 1);
-        else if (e.code === "KeyS" || e.code === "ArrowDown") this.sails = Math.max(0, this.sails - 1);
-        else if (e.code === "KeyQ") sim.input.fire = -1;
-        else if (e.code === "KeyE") sim.input.fire = 1;
-        else if (e.code === "Space") {
-          e.preventDefault();
-          if (this.aimSide !== null) sim.input.fire = this.aimSide;
-        } else if (e.code === "KeyF") {
+        if (is("forward")) this.sails = Math.min(3, this.sails + 1);
+        if (is("back")) this.sails = Math.max(0, this.sails - 1);
+        if (is("firePort")) sim.input.fire = -1;
+        if (is("fireStarboard")) sim.input.fire = 1;
+        if (is("fireLook") && this.aimSide !== null) sim.input.fire = this.aimSide;
+        if (is("board")) {
           if (sim.boardShip()) this.sails = 0;
           else if (sim.shore.goAshore()) this.sails = 0;
-        } else if (e.code === "KeyC") this.shipYaw = 0;
+        }
+        if (is("centerCamera")) this.shipYaw = 0;
       } else {
-        if (e.code === "KeyF") sim.shore.board();
-        else if (e.code === "Space") e.preventDefault();
-        else if (e.code.startsWith("Digit")) {
+        if (is("interact")) sim.input.interact = true;
+        if (is("board")) sim.shore.board();
+        if (e.code.startsWith("Digit")) {
           // 1 to 9, then 0 for the tenth.
           const w = WEAPON_ORDER[(Number(e.code.slice(5)) + 9) % 10];
           if (w) this.equip(w);
-        } else if (e.code === "KeyQ") {
+        } else if (is("weaponNext")) {
           const owned = WEAPON_ORDER.filter((w) => w === "fists" || sim.save.weapons.includes(w));
           this.equip(owned[(owned.indexOf(sim.save.equipped) + 1) % owned.length]);
         }

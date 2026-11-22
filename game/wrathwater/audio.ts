@@ -4,6 +4,10 @@ export class SeaAudio {
   private master: GainNode | null = null;
   private noise: AudioBuffer | null = null;
   private ambience: GainNode | null = null;
+  /** Everything but the sea goes through this, for the effects volume. */
+  private sfx: GainNode | null = null;
+  private volumes = { master: 1, sfx: 1, ambience: 1 };
+  private ambienceLevel = 1;
 
   /** Must be called from a click or key press before sound can play. */
   unlock() {
@@ -15,8 +19,11 @@ export class SeaAudio {
       }
       const ctx = this.ctx;
       this.master = ctx.createGain();
-      this.master.gain.value = 0.55;
+      this.master.gain.value = 0.55 * this.volumes.master;
       this.master.connect(ctx.destination);
+      this.sfx = ctx.createGain();
+      this.sfx.gain.value = this.volumes.sfx;
+      this.sfx.connect(this.master);
       const len = ctx.sampleRate * 2;
       this.noise = ctx.createBuffer(1, len, ctx.sampleRate);
       const d = this.noise.getChannelData(0);
@@ -54,7 +61,17 @@ export class SeaAudio {
   }
 
   setAmbience(volume: number) {
-    if (this.ambience && this.ctx) this.ambience.gain.setTargetAtTime(volume * 0.12, this.ctx.currentTime, 0.5);
+    this.ambienceLevel = volume;
+    if (this.ambience && this.ctx) this.ambience.gain.setTargetAtTime(volume * 0.12 * this.volumes.ambience, this.ctx.currentTime, 0.5);
+  }
+
+  /** Overall, effects and sea volumes (0..1 each), from Settings. */
+  setVolumes(master: number, sfx: number, ambience: number) {
+    this.volumes = { master, sfx, ambience };
+    if (!this.ctx) return;
+    this.master?.gain.setTargetAtTime(0.55 * master, this.ctx.currentTime, 0.05);
+    this.sfx?.gain.setTargetAtTime(sfx, this.ctx.currentTime, 0.05);
+    this.setAmbience(this.ambienceLevel);
   }
 
   private burst(volume: number, freq: number, q: number, duration: number, delay = 0) {
@@ -70,7 +87,7 @@ export class SeaAudio {
     const g = ctx.createGain();
     g.gain.setValueAtTime(volume, t);
     g.gain.exponentialRampToValueAtTime(0.001, t + duration);
-    src.connect(f).connect(g).connect(this.master);
+    src.connect(f).connect(g).connect(this.sfx ?? this.master);
     src.start(t, Math.random(), duration + 0.05);
   }
 
@@ -85,7 +102,7 @@ export class SeaAudio {
     const g = ctx.createGain();
     g.gain.setValueAtTime(volume, t);
     g.gain.exponentialRampToValueAtTime(0.001, t + duration);
-    o.connect(g).connect(this.master);
+    o.connect(g).connect(this.sfx ?? this.master);
     o.start(t);
     o.stop(t + duration + 0.02);
   }

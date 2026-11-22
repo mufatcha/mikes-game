@@ -4,7 +4,8 @@ import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
-import { Effects, ParticleLayer, puff, type PuffKind } from "./fx";
+import { Effects, ParticleLayer, fxState, puff, type PuffKind } from "./fx";
+import type { WwSettings } from "./settings";
 import { WEAPONS, type WeaponId } from "./items";
 import { buildInterior, disposeInterior } from "./interior";
 import { buildIsland, disposeIsland } from "./land";
@@ -33,6 +34,16 @@ import {
 } from "./models";
 import { forward, sideNormal, type Sim, type SimEvent, type Side } from "./sim";
 import { HAVEN, ISLANDS, VOLCANO, WAVES, groundHeight, hillProfile, islandAt, waveHeight, waveState } from "./world";
+
+/** Let everything in a model cast and catch sun shadows (they only show when shadows are on). */
+function castShadows(o: THREE.Object3D) {
+  o.traverse((x) => {
+    if ((x as THREE.Mesh).isMesh) {
+      x.castShadow = true;
+      x.receiveShadow = true;
+    }
+  });
+}
 
 /** What's on your island, as a key that changes when you buy it or build on it. */
 function homeKey(sim: Sim) {
@@ -418,6 +429,37 @@ export class SeaRenderer {
   private time = 0;
   /** 0 by day, 1 at night. */
   night = 0;
+  /** From Settings: how far you can see, your field of view, and whether things cast shadows. */
+  private viewScale = 1;
+  private fovBase = 72;
+  private shadows = false;
+
+  /** Put graphics settings into effect. */
+  applySettings(s: WwSettings) {
+    const ratio = Math.min(window.devicePixelRatio || 1, 2) * s.renderScale;
+    this.renderer.setPixelRatio(Math.max(0.4, Math.min(3, ratio)));
+    this.bloom.enabled = s.bloom;
+    this.viewScale = s.viewDistance;
+    this.camera.far = 3400 * s.viewDistance;
+    this.camera.updateProjectionMatrix();
+    this.fovBase = s.fov;
+    fxState.density = s.particles;
+    if (s.shadows !== this.shadows) {
+      this.shadows = s.shadows;
+      this.renderer.shadowMap.enabled = s.shadows;
+      this.sun.castShadow = s.shadows;
+      const size = s.quality === "ultra" ? 4096 : 2048;
+      this.sun.shadow.mapSize.set(size, size);
+      this.sun.shadow.map?.dispose();
+      this.sun.shadow.map = null;
+      // Every material has to be rebuilt to start (or stop) using shadows.
+      this.scene.traverse((o) => {
+        const m = (o as THREE.Mesh).material;
+        if (m) for (const x of Array.isArray(m) ? m : [m]) x.needsUpdate = true;
+      });
+    }
+    this.resize();
+  }
 
   constructor(private container: HTMLElement) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
@@ -454,6 +496,17 @@ export class SeaRenderer {
 
     this.hemi = new THREE.HemisphereLight("#9fb3c8", "#0b1218", 1.2);
     this.sun = new THREE.DirectionalLight("#ffffff", 2);
+    // Sun shadows (switched on by the High and Ultra presets): a box that follows you around.
+    const sc = this.sun.shadow.camera;
+    sc.left = -420;
+    sc.right = 420;
+    sc.top = 420;
+    sc.bottom = -420;
+    sc.near = 10;
+    sc.far = 2600;
+    this.sun.shadow.bias = -0.0006;
+    this.sun.shadow.normalBias = 0.6;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.scene.add(this.hemi, this.sun, this.sun.target);
 
     this.oceanUniforms = THREE.UniformsUtils.merge([
@@ -938,8 +991,8 @@ export class SeaRenderer {
     // Fog and storms close in.
     const near = kind === "fog" ? 120 : kind === "storm" ? 300 : 650;
     const far = kind === "fog" ? 900 : kind === "storm" ? 1500 : kind === "rain" ? 2200 : 2700;
-    this.fog.near = 650 + (near - 650) * a;
-    this.fog.far = 2700 + (far - 2700) * a;
+    this.fog.near = (650 + (near - 650) * a) * this.viewScale;
+    this.fog.far = (2700 + (far - 2700) * a) * this.viewScale;
     this.skyUniforms.uHorizon.value.lerp(grey, gloom * a);
     this.skyUniforms.uZenith.value.lerp(new THREE.Color(0.12, 0.13, 0.16), gloom * a);
     this.sun.intensity *= 1 - gloom * a * 0.7;
@@ -1276,6 +1329,7 @@ export class SeaRenderer {
       }
       if (!v) {
         v = buildShip(s);
+        castShadows(v.group);
         this.ships.set(s.id, v);
         this.scene.add(v.group);
       }
@@ -1368,6 +1422,7 @@ export class SeaRenderer {
       let v = this.people.get(w.id);
       if (!v) {
         v = buildPerson(w.kind);
+        castShadows(v.group);
         this.people.set(w.id, v);
         this.scene.add(v.group);
       }
@@ -1488,12 +1543,13 @@ export class SeaRenderer {
         this.islands.delete(isl.index);
         built = undefined;
       }
-      if (!built && shore < ISLAND_LOAD) {
+      if (!built && shore < ISLAND_LOAD * this.viewScale) {
         const g = buildIsland(isl, sim.save.home);
+        castShadows(g);
         g.userData.home = homeKey(sim);
         this.scene.add(g);
         this.islands.set(isl.index, g);
-      } else if (built && shore > ISLAND_UNLOAD) {
+      } else if (built && shore > ISLAND_UNLOAD * this.viewScale) {
         this.scene.remove(built);
         disposeIsland(built);
         this.islands.delete(isl.index);
@@ -1760,7 +1816,7 @@ export class SeaRenderer {
       this.camPos.copy(eye);
       this.camTarget.copy(eye);
       this.camReady = false;
-      const fov = 72 + fovBoost;
+      const fov = this.fovBase + fovBoost;
       if (Math.abs(this.camera.fov - fov) > 0.05) {
         this.camera.fov += (fov - this.camera.fov) * Math.min(1, dt * 3);
         this.camera.updateProjectionMatrix();
@@ -1828,7 +1884,7 @@ export class SeaRenderer {
     }
     this.camera.position.copy(shook);
     this.camera.lookAt(this.camTarget);
-    const fov = 60 + fovBoost;
+    const fov = this.fovBase - 12 + fovBoost;
     if (Math.abs(this.camera.fov - fov) > 0.05) {
       this.camera.fov += (fov - this.camera.fov) * Math.min(1, dt * 3);
       this.camera.updateProjectionMatrix();
