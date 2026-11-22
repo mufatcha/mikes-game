@@ -10,6 +10,7 @@ import { RACES, type Mate } from "./crew";
 import { WEAPONS, type WeaponId } from "./items";
 import { buildInterior, disposeInterior } from "./interior";
 import { buildIsland, disposeIsland } from "./land";
+import { ExtrasView, buildHides } from "./extrasView";
 import { HOME_ISLAND } from "./home";
 import { WorldPanel } from "./panel";
 import {
@@ -40,7 +41,7 @@ import { HAVEN, ISLANDS, VOLCANO, WAVES, groundHeight, hillProfile, islandAt, wa
 
 /** How someone of yours looks: your own race, or a crewmate's race, coat and hat. */
 function lookFor(sim: Sim, w: { kind: string; mate?: number }): PersonLook {
-  if (w.kind === "hero") return { skin: RACES[sim.save.race].skin, feature: RACES[sim.save.race].feature };
+  if (w.kind === "hero") return { skin: sim.save.mutations.includes("scales") ? "#5f8a4a" : RACES[sim.save.race].skin, feature: RACES[sim.save.race].feature };
   if (w.kind === "crew") {
     const m = sim.save.mates.find((x) => x.id === w.mate);
     if (m) return { skin: RACES[m.race].skin, feature: RACES[m.race].feature, coat: m.coat, hat: m.hat };
@@ -424,6 +425,8 @@ export class SeaRenderer {
   private composer: EffectComposer;
   private bloom: UnrealBloomPass;
   private scene = new THREE.Scene();
+  /** Wrecks, the railway, monkeys. */
+  private extrasView = new ExtrasView();
   private camera = new THREE.PerspectiveCamera(60, 1, 1, 3400);
   /** Holds the camera (and, in VR, your hands): moved to where you stand. */
   private rig = new THREE.Group();
@@ -640,6 +643,7 @@ export class SeaRenderer {
     );
     this.aimMarker.visible = false;
     this.scene.add(this.aimMarker);
+    this.scene.add(this.extrasView.group);
 
     // VR: the camera and hands ride on a rig that's moved to where you stand.
     this.rig.add(this.camera);
@@ -1029,6 +1033,11 @@ export class SeaRenderer {
     this.hemi.color.copy(k.hemiSky);
     this.hemi.intensity = k.hemiI;
     this.renderer.toneMappingExposure = k.exposure;
+    // Night Eyes: the dark is no darker than dusk to you.
+    if (this.night > 0 && sim.save.mutations.includes("nighteyes")) {
+      this.hemi.intensity += this.night * 1.4;
+      this.renderer.toneMappingExposure += this.night * 0.45;
+    }
     this.oceanUniforms.uDeep.value.copy(k.deep);
     this.oceanUniforms.uShallow.value.copy(k.shallow);
     this.oceanUniforms.uLagoon.value.copy(k.lagoon);
@@ -1125,6 +1134,7 @@ export class SeaRenderer {
   /** The sirens on their rocks, and the Gnashjaw, when they're near enough to see. */
   private syncHazards(sim: Sim) {
     const c = this.camTarget;
+    this.extrasView.update(sim, c.x, c.z);
     for (const s of sim.hazards.sirens) {
       const near = Math.hypot(s.x - c.x, s.z - c.z) < 3000;
       let g = this.sirenViews.get(s.id);
@@ -1548,7 +1558,8 @@ export class SeaRenderer {
       posePerson(v, w, dt, isHero ? view.aiming : w.swing < 0.6);
       // Smoke-Smoke: you flicker in and out of sight. Also hide yourself if the camera is pressed right up against you.
       const tooClose = isHero && (view.firstPerson || this.renderer.xr.isPresenting || this.camPos.distanceTo(v.group.position) < 22);
-      v.group.visible = !tooClose && !(isHero && sim.hidden && Math.sin(sim.time * 18) > 0.3);
+      // In a bush or behind the hay: out of sight altogether.
+      v.group.visible = !tooClose && !(isHero && (sim.extras.hiding || (sim.hidden && Math.sin(sim.time * 18) > 0.3)));
       // Bounce Body: you puff up like a ball.
       const puffed = isHero && sim.bouncing ? 1 + 0.08 * Math.sin(sim.time * 14) : 0;
       if (puffed) v.group.scale.set(1.7 * puffed, 1.25, 1.7 * puffed);
@@ -1669,6 +1680,7 @@ export class SeaRenderer {
       }
       if (!built && shore < ISLAND_LOAD * this.viewScale) {
         const g = buildIsland(isl, sim.save.home);
+        g.add(buildHides(isl));
         castShadows(g);
         g.userData.home = homeKey(sim);
         this.scene.add(g);

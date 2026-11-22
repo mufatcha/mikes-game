@@ -30,6 +30,7 @@ import { HOME_BUILDINGS, HOME_ISLAND, HOME_PRICE, type HomeBuildingId } from "./
 import { loadSettings, onSettings, type KeyAction, type WwSettings } from "./settings";
 import type { MusicMood } from "./audio";
 import { newMate, raceFx, type HatStyle, type Mate } from "./crew";
+import { DIVE_TIME, MUTAGEN_PRICE, MUTATIONS, POTIONS, POTION_IDS, WRECKS, type PotionId } from "./extras";
 import { SeaAudio } from "./audio";
 import {
   FRUITS,
@@ -181,6 +182,10 @@ export interface HudState {
   landing: string | null;
   /** A beaten ship alongside you that you can board and loot. */
   boardable: string | null;
+  /** A sunken ship under you: what pressing F would do there. */
+  wreck: string | null;
+  /** A dive under way: who's down there, and how far along. */
+  dive: { diver: string; progress: number } | null;
   /** Cinder Mawgrave's Cinderwake, when she's near: for the health bar. */
   boss: { name: string; hp: number; max: number } | null;
   /** Escort ships sailing with you, and how many you own. */
@@ -380,7 +385,7 @@ export class WrathwaterEngine {
     this.notice(`Welcome aboard, Captain ${save.captain}. Make a name for yourself.`, "info");
     // Handy for poking at the game from the browser console while developing.
     if (process.env.NODE_ENV === "development") {
-      Object.assign(window, { wrathwater: this, wrathwaterIslands: ISLANDS });
+      Object.assign(window, { wrathwater: this, wrathwaterIslands: ISLANDS, wrathwaterWrecks: WRECKS });
     }
   }
 
@@ -1291,6 +1296,38 @@ export class WrathwaterEngine {
     return true;
   }
 
+  /** Drink a potion from your pack. */
+  drinkPotion(id: PotionId) {
+    const ok = this.sim.drinkPotion(id);
+    if (ok) this.save();
+    return ok;
+  }
+
+  /** Drink a mutagen: a permanent change. */
+  drinkMutagen() {
+    const m = this.sim.drinkMutagen();
+    if (!m && this.sim.save.mutagens > 0) this.notice("Nothing left in you to change.", "info");
+    return m;
+  }
+
+  buyPotion(id: PotionId) {
+    const s = this.sim.save;
+    if (s.gold < POTIONS[id].price) return false;
+    s.gold -= POTIONS[id].price;
+    s.potions[id]++;
+    this.afterPurchase();
+    return true;
+  }
+
+  buyMutagen() {
+    const s = this.sim.save;
+    if (s.gold < MUTAGEN_PRICE) return false;
+    s.gold -= MUTAGEN_PRICE;
+    s.mutagens++;
+    this.afterPurchase();
+    return true;
+  }
+
   private afterPurchase() {
     this.save();
     this.audio.coin();
@@ -1483,6 +1520,7 @@ export class WrathwaterEngine {
         if (foot) sim.shore.board();
         else if (sim.boardShip()) this.sails = 0;
         else if (sim.shore.goAshore()) this.sails = 0;
+        else if (sim.startDive()) this.sails = 0;
         break;
       case "inventory":
         this.releasePointer();
@@ -2077,6 +2115,53 @@ export class WrathwaterEngine {
         this.audio.siren();
         this.notice("A siren is singing... your ship drifts toward her rock and your crew lean over the rail. Blast her, or sail away!", "danger");
         break;
+      case "monkey":
+        if (e.what === "stole") {
+          this.audio.swing(0.6);
+          this.notice(`A monkey snatched ${e.gold ? `${e.gold} gold` : ""}${e.gold && e.item ? " and " : ""}${e.item ? `a ${e.item}` : ""}${!e.gold && !e.item ? "at your pockets (nothing in them)" : ""} and ran! Hit it before it gets away.`, "danger");
+        } else if (e.what === "escaped") this.notice("The monkey got away into the trees with your loot.", "info");
+        else if (e.what === "caught") {
+          this.audio.coin();
+          this.notice(`Got you! The monkey drops ${e.gold} gold${e.item ? ` and your ${e.item}` : ""}.`, "gold");
+        } else if (e.what === "tamed") {
+          this.audio.fanfare();
+          this.notice("The monkey munches the fruit and climbs onto your shoulder. You've got a pet! It'll dig up coins now and then.", "gold");
+        } else {
+          this.audio.coin();
+          this.notice(`Your monkey turned up ${e.gold} gold.`, "gold");
+        }
+        break;
+      case "hide":
+        if (e.on) this.notice(`You duck into the ${e.kind === "hay" ? "hay" : "bush"}. Nobody can see you in there. Move to come out.`, "info");
+        break;
+      case "train":
+        this.notice(e.on ? "All aboard! The Port Sterling railway runs round the town. Press E to hop off." : "You hop off the train.", "info");
+        break;
+      case "dive": {
+        const who = e.diver === "you" ? "You" : e.diver;
+        if (e.what === "start") {
+          this.audio.splash(0.8);
+          this.notice(`${who} ${e.diver === "you" ? "dive" : "dives"} over the side, down to ${e.wreck}...`, "info");
+        } else if (e.what === "aborted") this.notice("The dive's off: you sailed away and your diver swam back empty-handed.", "info");
+        else if (e.what === "drowned") {
+          this.audio.splash(0.5);
+          this.notice(`${e.diver} went down to ${e.wreck} and never came back up.`, "danger");
+        } else {
+          this.audio.coin();
+          const got = [`${e.gold} gold`, e.wood ? `${e.wood} wood` : "", e.iron ? `${e.iron} iron` : "", e.potion ? `a ${POTIONS[e.potion].name}` : "", e.mutagen ? "a glowing mutagen" : "", e.weapon ? `a ${WEAPONS[e.weapon].name}` : ""].filter(Boolean);
+          this.notice(`${e.what === "short" ? "Out of breath! You grabbed what you could" : `${who} came up from ${e.wreck}`}: ${got.join(", ")}.`, "gold");
+          this.save();
+        }
+        break;
+      }
+      case "potion":
+        this.notice(e.on ? `${POTIONS[e.potion].name}: ${POTIONS[e.potion].effect.toLowerCase()} for ${POTIONS[e.potion].seconds} seconds.` : `${POTIONS[e.potion].name} has worn off.`, "info");
+        break;
+      case "mutation":
+        this.audio.power("dark");
+        this.notice(`The mutagen burns going down... and something in you changes. ${MUTATIONS[e.mutation].name}: ${MUTATIONS[e.mutation].effect}.`, "bounty");
+        this.save();
+        break;
       case "lured":
         this.notice("A sailor jumps overboard, spellbound by the siren's song!", "danger");
         break;
@@ -2378,6 +2463,17 @@ export class WrathwaterEngine {
       },
       landing: landing ? landing.name : null,
       boardable: sim.boardable()?.cls.name ?? null,
+      wreck: (() => {
+        if (sim.mode !== "ship") return null;
+        const w = sim.wreckHere();
+        if (!w) return null;
+        const name = w.wreck.name;
+        if (w.spent) return `Nothing left aboard ${name} for now`;
+        if (!w.slow) return `Slow down to dive to the wreck of ${name}`;
+        if (sim.save.fruit) return sim.save.mates.length ? `Send a crewmate down to ${name} (you'd sink: Devil Fruit)` : `You can't swim (Devil Fruit), and you've no crew to send down`;
+        return `Dive to the wreck of ${name}`;
+      })(),
+      dive: sim.dive ? { diver: sim.dive.diver, progress: sim.dive.t / Math.min(DIVE_TIME, sim.dive.breath) } : null,
       boss: (() => {
         const b = sim.boss;
         return b && Math.hypot(b.x - p.x, b.z - p.z) < 2500 ? { name: `${BOSS_NAME} · The Cinderwake`, hp: Math.max(0, Math.round(b.hp)), max: Math.round(b.stats.hull) } : null;
@@ -2394,7 +2490,12 @@ export class WrathwaterEngine {
         ...(sim.starving ? [{ text: "Starving", tone: "bad" as const }] : sim.save.hunger < 20 ? [{ text: "Hungry", tone: "bad" as const }] : []),
         ...(sim.ironSkin ? [{ text: "Iron Skin", tone: "good" as const }] : []),
         ...(sim.tailwind ? [{ text: "Tailwind", tone: "good" as const }] : []),
-        ...(sim.hidden ? [{ text: "Hidden", tone: "good" as const }] : []),
+        ...(sim.hidden ? [{ text: sim.extras.hiding ? "Hiding" : "Hidden", tone: "good" as const }] : []),
+        ...POTION_IDS.filter((id) => (sim.buffs[id] ?? 0) > sim.time).map((id) => ({
+          text: `${POTIONS[id].name.replace(/^(Potion of |the )/, "").replace(/ (Draught|Elixir)$/, "")} ${Math.ceil((sim.buffs[id] ?? 0) - sim.time)}s`,
+          tone: "good" as const,
+        })),
+        ...(sim.extras.riding ? [{ text: "On the train", tone: "good" as const }] : []),
         ...(sim.hazards.weather !== "clear" && sim.hazards.weatherAmount > 0.3
           ? [
               {
@@ -2751,6 +2852,7 @@ export class WrathwaterEngine {
         if (is("board")) {
           if (sim.boardShip()) this.sails = 0;
           else if (sim.shore.goAshore()) this.sails = 0;
+          else if (sim.startDive()) this.sails = 0;
         }
         if (is("centerCamera")) this.shipYaw = 0;
       } else {

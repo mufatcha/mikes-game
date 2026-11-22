@@ -25,6 +25,7 @@ import { Shore, type WalkerKind } from "./foot";
 import { Hazards, type WeatherKind } from "./hazards";
 import { HOME_ISLAND, produce } from "./home";
 import { crewFx, raceFx, syncMates } from "./crew";
+import { BASE_BREATH, DIVE_TIME, Extras, MUTATIONS, MUTATION_IDS, POTIONS, WRECKS, WRECK_RESPAWN, boostFx, type MutationId, type PotionId } from "./extras";
 import {
   FOODS,
   FRUIT_MOVES,
@@ -32,6 +33,7 @@ import {
   POISON_TIME,
   STRETCH,
   STRETCH_MOVES,
+  WEAPON_ORDER,
   skillEffects,
   type FruitId,
   type FruitMove,
@@ -206,6 +208,12 @@ export type SimEvent =
   | { k: "homeSign" }
   | { k: "hunger"; level: "hungry" | "starving" }
   | { k: "awakened"; on: boolean }
+  | { k: "monkey"; what: "stole" | "escaped" | "caught" | "tamed" | "found"; gold: number; item: string | null }
+  | { k: "hide"; on: boolean; kind: "bush" | "hay" }
+  | { k: "train"; on: boolean }
+  | { k: "dive"; what: "start" | "done" | "short" | "drowned" | "aborted"; wreck: string; diver: string; gold?: number; potion?: PotionId | null; mutagen?: boolean; weapon?: WeaponId | null; wood?: number; iron?: number }
+  | { k: "potion"; potion: PotionId; on: boolean }
+  | { k: "mutation"; mutation: MutationId }
   | { k: "robbed"; building: BuildingKind; town: string; gold: number; weapon: WeaponId | null; wood: number; iron: number; powder: number; ammo: number };
 
 export interface PlayerInput {
@@ -296,6 +304,14 @@ export class Sim {
   shore = new Shore(this);
   /** Weather, sirens, the sea serpent and the volcano. */
   hazards = new Hazards(this);
+  /** Monkeys, hiding spots, the railway and your pet. */
+  extras = new Extras(this);
+  /** Active potions: each one's end time. */
+  buffs: Partial<Record<PotionId, number>> = {};
+  /** A dive under way at a wreck. */
+  dive: { wreck: number; t: number; breath: number; diver: string; mate: number | null } | null = null;
+  /** Wrecks you've emptied, and when they've something new in them. */
+  wreckSpent = new Map<number, number>();
   private hiddenUntil = -1;
 
   private nextId = 1;
@@ -316,7 +332,123 @@ export class Sim {
 
   /** Hidden in Smoke-Smoke smoke: Marines lose track of you. */
   get hidden() {
-    return this.time < this.hiddenUntil;
+    return this.time < this.hiddenUntil || !!this.extras?.hiding;
+  }
+
+  /** Your potion and mutation boosts. */
+  get boosts() {
+    return boostFx(this);
+  }
+
+  /** Drink a potion from your pack. */
+  drinkPotion(id: PotionId) {
+    const s = this.save;
+    if (s.potions[id] <= 0) return false;
+    s.potions[id]--;
+    this.buffs[id] = Math.max(this.time, this.buffs[id] ?? 0) + POTIONS[id].seconds;
+    this.events.push({ k: "potion", potion: id, on: true });
+    return true;
+  }
+
+  /** Drink a mutagen: something in you changes for good (something new each time while there's anything left). */
+  drinkMutagen() {
+    const s = this.save;
+    if (s.mutagens <= 0) return null;
+    const left = MUTATION_IDS.filter((m) => !s.mutations.includes(m));
+    if (!left.length) return null;
+    s.mutagens--;
+    const m = left[Math.floor(Math.random() * left.length)];
+    s.mutations.push(m);
+    const h = this.shore.hero;
+    if (m === "thickhide" && h) {
+      h.maxHp += 40;
+      h.hp += 40;
+    }
+    this.events.push({ k: "mutation", mutation: m });
+    return MUTATIONS[m];
+  }
+
+  /** A wreck under your keel worth diving to: you're stopped (or nearly) right beside it. */
+  wreckHere() {
+    const p = this.player;
+    if (this.mode !== "ship" || p.sinking >= 0 || this.dive) return null;
+    const w = WRECKS.find((w) => Math.hypot(w.x - p.x, w.z - p.z) < 170);
+    if (!w) return null;
+    return { wreck: w, slow: Math.abs(p.speed) < 10, spent: (this.wreckSpent.get(w.id) ?? 0) > this.time };
+  }
+
+  /**
+   * Go over the side. Fruit eaters sink like stones, so a crewmate dives for
+   * you (and a non-merfolk one may not come back up).
+   */
+  startDive() {
+    const here = this.wreckHere();
+    if (!here || !here.slow || here.spent) return false;
+    const s = this.save;
+    if (s.fruit) {
+      const mate = s.mates.find((m) => m.race === "merfolk") ?? s.mates[0];
+      if (!mate) return false;
+      this.dive = { wreck: here.wreck.id, t: 0, breath: mate.race === "merfolk" ? Infinity : DIVE_TIME, diver: mate.name, mate: mate.id };
+    } else {
+      const b = this.boosts;
+      const breath = b.seaBreath ? Infinity : BASE_BREATH * (s.race === "merfolk" ? 2 : 1) * b.breath;
+      this.dive = { wreck: here.wreck.id, t: 0, breath, diver: "you", mate: null };
+    }
+    this.events.push({ k: "dive", what: "start", wreck: here.wreck.name, diver: this.dive.diver });
+    return true;
+  }
+
+  private updateDive(dt: number) {
+    const d = this.dive;
+    if (!d) return;
+    const w = WRECKS[d.wreck];
+    const p = this.player;
+    // Sailing off with your diver still down there: they swim back, empty-handed.
+    if (this.mode !== "ship" || Math.abs(p.speed) > 25 || Math.hypot(w.x - p.x, w.z - p.z) > 260) {
+      this.dive = null;
+      this.events.push({ k: "dive", what: "aborted", wreck: w.name, diver: d.diver });
+      return;
+    }
+    d.t += dt;
+    if (d.t < Math.min(DIVE_TIME, d.breath)) return;
+    this.dive = null;
+    const s = this.save;
+    // A crewmate who isn't merfolk might not make it back up.
+    if (d.mate !== null && d.breath !== Infinity && Math.random() < 0.2) {
+      s.mates = s.mates.filter((m) => m.id !== d.mate);
+      s.crew = Math.max(0, s.crew - 1);
+      this.refreshPlayerStats();
+      this.wreckSpent.set(w.id, this.time + 60);
+      this.events.push({ k: "dive", what: "drowned", wreck: w.name, diver: d.diver });
+      return;
+    }
+    // Out of breath before you'd searched the whole hold: you grab what you can.
+    const share = Math.min(1, d.breath / DIVE_TIME);
+    const reach = w.x > REACH_X ? 2 : 1;
+    const gold = Math.floor((300 + Math.random() * 600) * reach * share);
+    const wood = Math.floor((2 + Math.random() * 5) * share);
+    const iron = Math.floor((1 + Math.random() * 4) * share);
+    s.gold += gold;
+    s.materials.wood += wood;
+    s.materials.iron += iron;
+    let potion: PotionId | null = null;
+    if (Math.random() < 0.3 * share) {
+      const ids = Object.keys(POTIONS) as PotionId[];
+      potion = ids[Math.floor(Math.random() * ids.length)];
+      s.potions[potion]++;
+    }
+    const mutagen = Math.random() < (reach > 1 ? 0.3 : 0.15) * share;
+    if (mutagen) s.mutagens++;
+    let weapon: WeaponId | null = null;
+    if (Math.random() < 0.1 * share) {
+      const missing = WEAPON_ORDER.filter((x) => x !== "fists" && x !== "dull_sword" && !s.weapons.includes(x));
+      if (missing.length) {
+        weapon = missing[Math.floor(Math.random() * missing.length)];
+        s.weapons.push(weapon);
+      }
+    }
+    this.wreckSpent.set(w.id, this.time + WRECK_RESPAWN);
+    this.events.push({ k: "dive", what: share < 1 ? "short" : "done", wreck: w.name, diver: d.diver, gold, potion, mutagen, weapon, wood, iron });
   }
 
   smoke(seconds: number) {
@@ -836,6 +968,14 @@ export class Sim {
       }
     }
     this.shore.step(dt);
+    this.extras.step(dt);
+    this.updateDive(dt);
+    for (const id of Object.keys(this.buffs) as PotionId[]) {
+      if ((this.buffs[id] ?? 0) <= this.time) {
+        delete this.buffs[id];
+        this.events.push({ k: "potion", potion: id, on: false });
+      }
+    }
     this.input.fire = null;
     this.input.attack = false;
     this.input.interact = false;

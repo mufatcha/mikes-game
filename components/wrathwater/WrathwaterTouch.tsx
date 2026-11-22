@@ -51,7 +51,7 @@ export default function WrathwaterTouch({ engine, hud, onVr }: { engine: Wrathwa
             <Tap big label="Fire" tone="red" sub="where you look" onTap={() => engine.press("fireLook")} />
             <Tap label="Sails −" onTap={() => engine.press("sailsDown")} />
             <Tap label="Starbd" sub="fire right" onTap={() => engine.press("fireStarboard")} />
-            <Tap label={hud.landing ? "Land" : "Ashore"} sub={hud.landing ?? "near land"} onTap={() => engine.press("board")} />
+            <Tap label={hud.landing ? "Land" : hud.wreck ? "Dive" : "Ashore"} sub={hud.landing ?? (hud.wreck ? "wreck" : "near land")} onTap={() => engine.press("board")} />
           </>
         )}
         {hud.fruit && (

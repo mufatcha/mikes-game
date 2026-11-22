@@ -28,6 +28,7 @@ import WrathwaterTouch from "./WrathwaterTouch";
 import WrathwaterSettings from "./WrathwaterSettings";
 import WrathwaterCrew from "./WrathwaterCrew";
 import { RACES, RACE_IDS, type RaceId } from "@/game/wrathwater/crew";
+import { MUTAGEN_PRICE, MUTATIONS, POTIONS, POTION_IDS } from "@/game/wrathwater/extras";
 import { PAD_BACK_EVENT, setPadGameplay } from "@/lib/gamepad";
 import {
   FRUITS,
@@ -1073,6 +1074,13 @@ function Prompt({ hud }: { hud: HudState }) {
     } else if (hud.landing) {
       key = "F";
       label = `Dock at ${hud.landing}`;
+    } else if (hud.dive) {
+      label = `${hud.dive.diver === "you" ? "You're" : `${hud.dive.diver} is`} down at the wreck... stay put`;
+      hold = true;
+      progress = Math.max(0.02, hud.dive.progress);
+    } else if (hud.wreck) {
+      key = hud.wreck.startsWith("Dive") || hud.wreck.startsWith("Send") ? "F" : "";
+      label = hud.wreck;
     }
   } else if (hud.prompt) {
     key = hud.prompt.key === "board" ? "F / E" : "E";
@@ -1084,10 +1092,10 @@ function Prompt({ hud }: { hud: HudState }) {
   return (
     <div className="pointer-events-none absolute bottom-28 left-1/2 flex -translate-x-1/2 flex-col items-center gap-1.5">
       <div className="flex items-center gap-2 rounded-xl bg-black/70 px-4 py-2 font-semibold shadow-xl ring-1 ring-amber-400/40">
-        <kbd className="rounded bg-amber-400 px-2 py-0.5 font-mono text-sm font-black text-black">{key}</kbd>
+        {key && <kbd className="rounded bg-amber-400 px-2 py-0.5 font-mono text-sm font-black text-black">{key}</kbd>}
         <span>
-          {hold ? "Hold to " : ""}
-          {hold ? label.charAt(0).toLowerCase() + label.slice(1) : label}
+          {hold && key ? "Hold to " : ""}
+          {hold && key ? label.charAt(0).toLowerCase() + label.slice(1) : label}
         </span>
       </div>
       {hold && progress > 0 && (
@@ -1207,6 +1215,8 @@ function Inventory({ engine, onClose }: { engine: WrathwaterEngine; onClose: () 
           </div>
         </div>
       </section>
+
+      <PotionPack engine={engine} refresh={() => setTick((t) => t + 1)} />
 
       <section className="mt-5">
         <h3 className="text-xs font-bold uppercase tracking-widest text-red-300">Weapons (on foot)</h3>
@@ -1456,6 +1466,7 @@ function GeneralStore({ engine, onClose }: { engine: WrathwaterEngine; onClose: 
       </div>
       <p className="mt-1 text-sm text-zinc-400">&ldquo;Provisions for the voyage. Eat it while it&apos;s fresh!&rdquo; You&apos;re {Math.round(save.hunger)}% full.</p>
       <FoodShop engine={engine} refresh={refresh} />
+      <PotionShop engine={engine} refresh={refresh} />
       <h3 className="mt-4 text-xs font-bold uppercase tracking-widest text-red-300">Supplies</h3>
       <div className="mt-2 grid gap-2 sm:grid-cols-3">
         {ITEM_IDS.map((id) => (
@@ -1481,6 +1492,122 @@ function GeneralStore({ engine, onClose }: { engine: WrathwaterEngine; onClose: 
         Leave the store
       </PanelButton>
     </Modal>
+  );
+}
+
+/** Potions for sale (and, under the counter at the black market, a mutagen). */
+function PotionShop({ engine, refresh, mutagen = false }: { engine: WrathwaterEngine; refresh: () => void; mutagen?: boolean }) {
+  const save = engine.sim.save;
+  return (
+    <>
+      <h3 className="mt-4 text-xs font-bold uppercase tracking-widest text-teal-300">Potions</h3>
+      <div className="mt-2 grid gap-2 sm:grid-cols-2">
+        {POTION_IDS.map((id) => {
+          const p = POTIONS[id];
+          return (
+            <button
+              key={id}
+              type="button"
+              disabled={save.gold < p.price}
+              onClick={() => {
+                engine.buyPotion(id);
+                refresh();
+              }}
+              className="flex items-center gap-2 rounded-lg bg-white/5 p-2 text-left ring-1 ring-white/10 hover:bg-white/10 disabled:opacity-40"
+            >
+              <span className="h-6 w-4 shrink-0 rounded-b-full rounded-t-sm ring-1 ring-white/30" style={{ background: p.color }} />
+              <span className="flex-1">
+                <span className="block text-sm font-semibold">
+                  {p.name} <span className="text-xs text-zinc-400">(have {save.potions[id]})</span>
+                </span>
+                <span className="block text-[11px] text-zinc-400">
+                  {p.effect} · {p.seconds}s
+                </span>
+              </span>
+              <span className="text-sm font-bold text-amber-300">{p.price} g</span>
+            </button>
+          );
+        })}
+        {mutagen && (
+          <button
+            type="button"
+            disabled={save.gold < MUTAGEN_PRICE}
+            onClick={() => {
+              engine.buyMutagen();
+              refresh();
+            }}
+            className="flex items-center gap-2 rounded-lg bg-lime-950/40 p-2 text-left ring-1 ring-lime-400/30 hover:bg-lime-900/40 disabled:opacity-40 sm:col-span-2"
+          >
+            <span className="h-6 w-4 shrink-0 animate-pulse rounded-b-full rounded-t-sm bg-lime-400 ring-1 ring-white/30" />
+            <span className="flex-1">
+              <span className="block text-sm font-semibold">
+                Glowing Mutagen <span className="text-xs text-zinc-400">(have {save.mutagens})</span>
+              </span>
+              <span className="block text-[11px] text-zinc-400">&ldquo;Fished out of a wreck. Changes you for good. No refunds.&rdquo;</span>
+            </span>
+            <span className="text-sm font-bold text-amber-300">{MUTAGEN_PRICE.toLocaleString("en-US")} g</span>
+          </button>
+        )}
+      </div>
+    </>
+  );
+}
+
+/** Your potions and mutagens (drink them from here), what you've mutated into, and your pet. */
+function PotionPack({ engine, refresh }: { engine: WrathwaterEngine; refresh: () => void }) {
+  const sim = engine.sim;
+  const save = sim.save;
+  const any = POTION_IDS.some((id) => save.potions[id] > 0) || save.mutagens > 0 || save.mutations.length > 0 || save.pet;
+  if (!any) return null;
+  return (
+    <section className="mt-5">
+      <h3 className="text-xs font-bold uppercase tracking-widest text-teal-300">Potions and mutations</h3>
+      <div className="mt-2 flex flex-wrap gap-2">
+        {POTION_IDS.filter((id) => save.potions[id] > 0).map((id) => {
+          const p = POTIONS[id];
+          const left = Math.ceil((sim.buffs[id] ?? 0) - sim.time);
+          return (
+            <button
+              key={id}
+              type="button"
+              onClick={() => {
+                engine.drinkPotion(id);
+                refresh();
+              }}
+              title={p.effect}
+              className="flex items-center gap-2 rounded-lg bg-white/5 px-3 py-2 text-sm ring-1 ring-white/10 hover:bg-white/10"
+            >
+              <span className="h-5 w-3 rounded-b-full rounded-t-sm" style={{ background: p.color }} />
+              Drink {p.name} ×{save.potions[id]}
+              {left > 0 && <span className="text-xs text-emerald-300">({left}s left)</span>}
+            </button>
+          );
+        })}
+        {save.mutagens > 0 && (
+          <button
+            type="button"
+            onClick={() => {
+              engine.drinkMutagen();
+              refresh();
+            }}
+            className="flex items-center gap-2 rounded-lg bg-lime-950/40 px-3 py-2 text-sm ring-1 ring-lime-400/30 hover:bg-lime-900/40"
+          >
+            <span className="h-5 w-3 animate-pulse rounded-b-full rounded-t-sm bg-lime-400" />
+            Drink a Glowing Mutagen ×{save.mutagens}
+          </button>
+        )}
+      </div>
+      {save.mutations.length > 0 && (
+        <ul className="mt-2 space-y-0.5 text-xs text-lime-200">
+          {save.mutations.map((m) => (
+            <li key={m}>
+              <span className="font-semibold">{MUTATIONS[m].name}:</span> {MUTATIONS[m].effect}
+            </li>
+          ))}
+        </ul>
+      )}
+      {save.pet && <p className="mt-2 text-xs text-amber-200">Your pet monkey scampers along behind you ashore, turning up coins.</p>}
+    </section>
   );
 }
 
@@ -2009,6 +2136,7 @@ function BlackMarket({ engine, onClose }: { engine: WrathwaterEngine; onClose: (
           </button>
         </div>
       ))}
+      <PotionShop engine={engine} refresh={() => setTick((t) => t + 1)} mutagen />
       <PanelButton primary onClick={onClose}>
         Leave
       </PanelButton>

@@ -21,6 +21,7 @@ import {
 import { cleanQuest, type Quest } from "./quests";
 import { cleanHome, newHome, type HomeState } from "./home";
 import { DEFAULT_EMBLEM, RACE_IDS, cleanEmblem, cleanMates, type Emblem, type Mate, type RaceId } from "./crew";
+import { MUTATION_IDS, POTION_IDS, type MutationId, type PotionId } from "./extras";
 
 /** Progress kept between visits, in this browser only. */
 export interface SaveData {
@@ -90,6 +91,13 @@ export interface SaveData {
   mates: Mate[];
   /** Your crew's emblem on your sails and flag. */
   emblem: Emblem;
+  /** Potions in your pack. */
+  potions: Record<PotionId, number>;
+  /** Glowing mutagens you haven't drunk yet, and what they've changed in you. */
+  mutagens: number;
+  mutations: MutationId[];
+  /** You've tamed a monkey. */
+  pet: boolean;
 }
 
 export const SAVE_KEY = "ww.save.v1";
@@ -141,6 +149,10 @@ export function newSave(captain: string): SaveData {
     race: "human",
     mates: [],
     emblem: { ...DEFAULT_EMBLEM },
+    potions: { strength: 0, swiftness: 0, ironhide: 0, seabreath: 1 },
+    mutagens: 0,
+    mutations: [],
+    pet: false,
   };
 }
 
@@ -202,6 +214,10 @@ export function loadSave(): SaveData | null {
       race: RACE_IDS.includes(s.race as RaceId) ? (s.race as RaceId) : "human",
       mates: cleanMates(s.mates),
       emblem: cleanEmblem(s.emblem),
+      potions: Object.fromEntries(POTION_IDS.map((k) => [k, Math.max(0, Math.floor(Number(s.potions?.[k]) || 0))])) as Record<PotionId, number>,
+      mutagens: Math.max(0, Math.floor(Number(s.mutagens) || 0)),
+      mutations: Array.isArray(s.mutations) ? MUTATION_IDS.filter((m) => (s.mutations as string[]).includes(m)) : [],
+      pet: s.pet === true,
     };
   } catch {
     return null;

@@ -175,7 +175,7 @@ export class Shore {
     const z = isl.z + Math.sin(a) * isl.radius * 0.84;
     this.hero = this.makeWalker("hero", isl.index, x, z, this.sim.save.equipped);
     const fx = skillEffects(this.sim.save.skills);
-    this.hero.maxHp = fx.maxHp + raceFx(this.sim.save.race).health;
+    this.hero.maxHp = fx.maxHp + raceFx(this.sim.save.race).health + this.sim.boosts.health;
     this.hero.hp = fx.maxHp;
     this.hero.heading = a + Math.PI;
     // Up to six of your crew come ashore with you.
@@ -294,18 +294,23 @@ export class Shore {
 
   private moveHero(h: Walker, dt: number) {
     const inp = this.sim.input;
-    const len = Math.hypot(inp.moveX, inp.moveZ);
+    // Riding the train: it carries you.
+    const len = this.sim.extras.riding ? 0 : Math.hypot(inp.moveX, inp.moveZ);
     const hidden = this.sim.hidden;
+    const bst = this.sim.boosts;
     const ground = groundHeight(h.x, h.z);
     h.swimming = ground === null;
     const rfx = raceFx(this.sim.save.race);
-    let speed = h.swimming ? SWIM * rfx.swim : (inp.sprint ? SPRINT : WALK) * rfx.run;
+    let speed = h.swimming ? SWIM * rfx.swim * bst.swim : (inp.sprint ? SPRINT : WALK) * rfx.run;
+    speed *= bst.speed;
     if (hidden) speed *= 1.35;
     speed *= skillEffects(this.sim.save.skills).speed;
     if (this.sim.tailwind) speed *= 1.7;
     if (this.sim.foodPoisoned) speed *= 0.7;
     if (this.sim.starving) speed *= 0.85;
     h.moving = len > 0.1;
+    // Stepping out of a bush or from behind the hay gives you away.
+    if (h.moving && this.sim.extras.hiding) this.sim.extras.unhide();
     const launching = this.updateLaunch(h, dt);
     if (h.moving && !launching) {
       const nx = h.x + (inp.moveX / Math.max(1, len)) * speed * dt;
@@ -436,10 +441,13 @@ export class Shore {
     h.swing = 0;
     if (wpn.kind === "melee") {
       this.sim.events.push({ k: "swing", x: h.x, z: h.z, byHero: true });
-      this.meleeHit(h, wpn.damage * sk.melee * raceFx(this.sim.save.race).melee, wpn.range, 0.55);
+      const reach = wpn.range * this.sim.boosts.reach;
+      this.meleeHit(h, wpn.damage * sk.melee * raceFx(this.sim.save.race).melee * this.sim.boosts.melee, reach, 0.55);
       // A supply crate in front of you breaks open.
       const fx = Math.cos(h.heading);
       const fz = Math.sin(h.heading);
+      // And a thieving monkey gets what's coming to it.
+      this.sim.extras.hitMonkeys(h.x + fx * reach * 0.5, h.z + fz * reach * 0.5, reach * 0.7 + 8);
       const crate = this.crateNear(h.x + fx * wpn.range * 0.6, h.z + fz * wpn.range * 0.6, wpn.range * 0.6 + 6);
       if (crate) this.lootSpot(crate, true);
     } else {
@@ -478,9 +486,10 @@ export class Shore {
     for (const t of this.walkers) {
       if (t.dead >= 0) continue;
       if (Math.hypot(t.x - x, t.z - z) > HERO_RADIUS + 4 || y < t.y - 2 || y > t.y + 21) continue;
-      this.damageWalker(t, wpn.damage * skillEffects(this.sim.save.skills).melee * raceFx(this.sim.save.race).melee, true);
+      this.damageWalker(t, wpn.damage * skillEffects(this.sim.save.skills).melee * raceFx(this.sim.save.race).melee * this.sim.boosts.melee, true);
       result = "hit";
     }
+    if (this.sim.extras.hitMonkeys(x, z, 12)) result = "hit";
     return result;
   }
 
@@ -613,7 +622,7 @@ export class Shore {
     if (this.sim.awakened && gun) return;
     const rubber = this.sim.save.fruit === "gomu" && gun;
     if (this.sim.ironSkin) amount *= 0.25;
-    amount *= raceFx(this.sim.save.race).armor;
+    amount *= raceFx(this.sim.save.race).armor * this.sim.boosts.armor;
     h.hp -= rubber ? amount * 0.5 : this.sim.awakened ? amount * 0.5 : amount;
     h.hurt = 0.3;
     this.lastHeroHit = this.sim.time;
@@ -1253,8 +1262,26 @@ export class Shore {
         run: () => this.sim.events.push({ k: "service", building: at.kind, island: at.island, index: at.index }),
       };
     }
+    const ex = this.sim.extras;
+    if (ex.riding) return { key: "hopoff", label: "Hop off the train", hold: 0, run: () => ex.ride(false) };
+    if (ex.hiding) return { key: "unhide", label: "Come out of hiding (or just move)", hold: 0, run: () => ex.unhide() };
     if (this.canBoard()) return { key: "board", label: "Board your ship", hold: 0, run: () => this.board() };
     const isl = ISLANDS[h.island];
+    if (ex.nearTrain(h)) return { key: "train", label: "Hop on the train", hold: 0, run: () => ex.ride(true) };
+    const monkey = ex.tameable(h);
+    if (monkey) {
+      const fruit = this.sim.save.food.some((f) => f.food === "fruit");
+      return {
+        key: "tame",
+        label: fruit ? "Feed the monkey a fresh fruit (and it's yours)" : "A monkey: bring fresh fruit to make a friend",
+        hold: 0,
+        run: () => {
+          if (fruit) ex.tame(monkey);
+        },
+      };
+    }
+    const spot = ex.hideSpot(h);
+    if (spot) return { key: "hide", label: spot.kind === "hay" ? "Hide in the hay" : "Hide in the bush", hold: 0, run: () => ex.hide(h) };
     // Your island's signpost: buy it, or run it.
     if (isl === HOME_ISLAND) {
       const sign = homeLayout().sign;

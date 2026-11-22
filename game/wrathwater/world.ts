@@ -111,6 +111,10 @@ export interface Island {
   warden?: { x: number; z: number };
   /** Out in the Tempest Reach. */
   reach?: boolean;
+  /** Places to hide from guards: bushes on wild islands, hay bales in towns. */
+  hides: { x: number; z: number; kind: "bush" | "hay" }[];
+  /** Wild and tribal islands: palms where monkeys live. */
+  monkeys: { x: number; z: number }[];
   /** Towns and Blackwater Cove: someone outside the tavern who hands out quests. */
   questGiver?: { x: number; z: number; facing: number };
 }
@@ -201,7 +205,7 @@ function decorate(o: { index: number; name: string; kind: IslandKind; x: number;
     // A volcano towers over everything.
     h: volcano ? 300 : flat ? 10 + r() * 6 : 22 + R * (0.12 + r() * 0.2),
   };
-  const isl: Island = { ...o, hill, palms: [], rocks: [], buildings: [], spots: [], guards: [], bandits: [] };
+  const isl: Island = { ...o, hill, palms: [], rocks: [], buildings: [], spots: [], guards: [], bandits: [], hides: [], monkeys: [] };
 
   const occupied: { x: number; z: number; r: number }[] = [];
   const free = (x: number, z: number, rad: number) =>
@@ -338,6 +342,30 @@ function decorate(o: { index: number; name: string; kind: IslandKind; x: number;
   if (o.kind === "town" && TOWN_NAMES.slice(0, 3).includes(o.name) && isl.buildings[0]) {
     const b = isl.buildings[0];
     isl.warden = { x: b.door.x + Math.cos(b.facing) * 30, z: b.door.z + Math.sin(b.facing) * 30 };
+  }
+  // Hiding spots: hay bales beside town buildings, bushes out in the wild.
+  if (o.kind === "town" || o.kind === "haven") {
+    for (let i = 0; i < Math.min(4, isl.buildings.length); i++) {
+      const b = isl.buildings[(i * 3) % isl.buildings.length];
+      const side = b.facing + Math.PI / 2 * (i % 2 ? 1 : -1);
+      const x = b.door.x + Math.cos(side) * (b.w / 2 + 6);
+      const z = b.door.z + Math.sin(side) * (b.d / 2 + 6);
+      if (free(x, z, 8)) isl.hides.push({ x, z, kind: "hay" });
+    }
+  } else if (o.kind !== "fortress") {
+    for (let i = 0; i < 3; i++) {
+      const p = landPoint(0.2, 0.75, 10);
+      if (!p) continue;
+      occupied.push({ ...p, r: 10 });
+      isl.hides.push({ ...p, kind: "bush" });
+    }
+  }
+  // Monkeys live in the palms of the wild and tribal islands.
+  if ((o.kind === "wild" || o.kind === "tribe" || o.kind === "mystery") && isl.palms.length) {
+    for (let i = 0; i < Math.min(2, isl.palms.length); i++) {
+      const p = isl.palms[Math.floor(r() * isl.palms.length)];
+      isl.monkeys.push({ x: p.x, z: p.z });
+    }
   }
   // The fortress: Marines everywhere, all round the vault and its armories.
   if (o.kind === "fortress") {
