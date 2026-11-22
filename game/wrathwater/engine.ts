@@ -32,6 +32,8 @@ import type { MusicMood } from "./audio";
 import { newMate, raceFx, type HatStyle, type Mate } from "./crew";
 import { DIVE_TIME, MUTAGEN_PRICE, MUTATIONS, POTIONS, POTION_IDS, WRECKS, type PotionId } from "./extras";
 import { SeaAudio } from "./audio";
+import { CREW_STATE_HZ } from "@/shared/wrathwater";
+import { CrewLink, type CrewInbox } from "./net";
 import {
   FRUITS,
   FRUIT_SELL_PRICE,
@@ -233,6 +235,12 @@ export interface HudState {
   hidden: boolean;
   compass: { heading: number; markers: CompassMarker[] };
   night: number;
+  /** Sailing with friends: the invite code and who's out there. */
+  friends: {
+    code: string;
+    connected: boolean;
+    mates: { id: string; name: string; bounty: number; you: boolean; ashore: boolean; down: boolean }[];
+  } | null;
 }
 
 export interface Notice {
@@ -361,15 +369,20 @@ export class WrathwaterEngine {
   private lastNoAmmo = -99;
   private cleanup: (() => void) | null = null;
   private downReported = false;
+  /** Friends sailing the same sea, or null when sailing alone. */
+  readonly friends: CrewLink | null;
+  private friendsTimer = 0;
 
   constructor(
     private container: HTMLElement,
     private minimap: HTMLCanvasElement,
     save: SaveData,
     private cb: EngineCallbacks,
+    friendsCode?: string,
   ) {
     this.sim = new Sim(save);
     this.renderer = new SeaRenderer(container);
+    this.friends = friendsCode ? new CrewLink(friendsCode, save.captain) : null;
     this.attachInput();
     try {
       const v = localStorage.getItem(VIEW_KEY);
@@ -383,6 +396,7 @@ export class WrathwaterEngine {
     // The renderer runs the loop, so it keeps going inside a VR headset.
     this.renderer.setLoop(this.frame);
     this.notice(`Welcome aboard, Captain ${save.captain}. Make a name for yourself.`, "info");
+    if (friendsCode) this.notice(`Sailing with friends (code ${friendsCode}). Other captains show up on your minimap in purple. No fighting in Blackwater Cove.`, "info");
     // Handy for poking at the game from the browser console while developing.
     if (process.env.NODE_ENV === "development") {
       Object.assign(window, { wrathwater: this, wrathwaterIslands: ISLANDS, wrathwaterWrecks: WRECKS });
@@ -412,6 +426,7 @@ export class WrathwaterEngine {
     this.renderer.setLoop(null);
     this.renderer.endVr();
     this.cleanup?.();
+    this.friends?.close();
     this.save();
     this.audio.dispose();
     this.renderer.dispose();
@@ -1336,6 +1351,7 @@ export class WrathwaterEngine {
 
   respawn() {
     this.sim.respawnPlayer();
+    this.sim.lastPvp = null;
     this.sails = 0;
     this.downReported = false;
     this.save();
@@ -1368,7 +1384,10 @@ export class WrathwaterEngine {
     this.pollVr();
     this.updateHelm(dt);
     this.updateTutorial(dt);
-    if (!this.paused) {
+    // Sailing with friends the sea never stops: menus just let go of the controls.
+    const running = !this.paused || this.friends !== null;
+    if (running) {
+      this.syncFriends(now);
       this.acc += dt;
       let steps = 0;
       while (this.acc >= STEP && steps < 6) {
@@ -1377,11 +1396,19 @@ export class WrathwaterEngine {
         this.applyControls();
         this.sim.step(STEP);
         this.consumeEvents();
+        this.flushOutbox();
       }
       if (steps === 6) this.acc = 0;
-      this.footsteps(dt);
+      if (!this.paused) this.footsteps(dt);
+      this.friendsTimer += dt;
+      if (this.friends && this.friendsTimer >= 1 / CREW_STATE_HZ) {
+        this.friendsTimer = 0;
+        this.sendState();
+      }
     }
-    this.renderer.render(this.sim, this.cameraView(), this.paused ? 0 : dt);
+    const epoch = this.friends?.epoch;
+    const dayTime = epoch != null ? (now - epoch) / 1000 : undefined;
+    this.renderer.render(this.sim, this.cameraView(), running ? dt : 0, dayTime);
     this.vrHudTimer += dt;
     if (this.renderer.inVr && this.vrHudTimer > 0.2) {
       this.vrHudTimer = 0;
@@ -2000,7 +2027,190 @@ export class WrathwaterEngine {
     const events = sim.events;
     sim.events = [];
     this.renderer.handleEvents(events, sim);
-    for (const e of events) this.react(e);
+    for (const e of events) {
+      this.react(e);
+      if (e.k === "power" && !e.remote) {
+        sim.outbox.push({ k: "fx", fx: { k: "power", fruit: e.fruit, x: e.x, z: e.z, tx: e.tx, tz: e.tz, sea: !!e.atSea, move: e.move, awake: e.awake } });
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------- friends (multiplayer)
+
+  /** Send what you did this step to your friends (hits on the same captain are added up). */
+  private flushOutbox() {
+    const out = this.sim.outbox;
+    if (!out.length) return;
+    this.sim.outbox = [];
+    const link = this.friends;
+    if (!link) return;
+    const hits = new Map<string, { to: string; dmg: number; foot: boolean; fire: boolean }>();
+    for (const o of out) {
+      if (o.k === "fx") {
+        link.send({ t: "fx", fx: o.fx });
+        continue;
+      }
+      const key = `${o.to}:${o.foot}`;
+      const h = hits.get(key);
+      if (h) {
+        h.dmg += o.dmg;
+        h.fire ||= o.fire;
+      } else hits.set(key, { ...o });
+    }
+    for (const h of hits.values()) link.send({ t: "hit", to: h.to, dmg: Math.round(h.dmg * 10) / 10, foot: h.foot, fire: h.fire });
+  }
+
+  private sendState() {
+    const sim = this.sim;
+    const p = sim.player;
+    const h = sim.mode === "foot" ? sim.shore.hero : null;
+    const r = (n: number) => Math.round(n * 10) / 10;
+    const a = (n: number) => Math.round(n * 1000) / 1000;
+    this.friends?.send({
+      t: "state",
+      s: {
+        ship: {
+          x: r(p.x),
+          z: r(p.z),
+          h: a(p.heading),
+          spd: r(p.speed),
+          thr: a(p.throttle),
+          rud: a(p.rudder),
+          hp: Math.max(0, Math.ceil(p.hp)),
+          max: Math.round(p.stats.hull),
+          guns: p.stats.cannonsPerSide,
+          sink: p.sinking < 0 ? -1 : r(p.sinking),
+          tier: sim.save.shipTier,
+        },
+        hero: h
+          ? {
+              x: r(h.x),
+              y: r(h.y),
+              z: r(h.z),
+              h: a(h.heading),
+              w: h.weapon,
+              mv: h.moving,
+              swim: h.swimming,
+              dead: h.dead < 0 ? -1 : r(h.dead),
+              hp: Math.max(0, Math.ceil(h.hp)),
+              max: h.maxHp,
+            }
+          : null,
+        bounty: sim.save.bounty,
+        stars: sim.stars,
+        hidden: sim.hidden,
+      },
+    });
+  }
+
+  /** Put friends' ships and pirates where they are, and act on what they've sent. */
+  private syncFriends(now: number) {
+    const link = this.friends;
+    if (!link) return;
+    for (const m of link.inbox.splice(0)) this.onFriends(m);
+    const sim = this.sim;
+    const here = new Set<string>();
+    for (const m of link.others(now)) {
+      if (!m.state) continue;
+      here.add(m.id);
+      const label = `${m.name} · ${shortBerries(m.state.bounty)}`;
+      sim.placeRemoteShip(m.id, label, m.state.ship, m.state.hidden);
+      if (m.state.hero) sim.shore.placeRemote(m.id, label, m.state.hero);
+      else sim.shore.removeRemote(m.id);
+    }
+    for (const id of sim.ships.map((s) => s.remote).filter((id) => id && !here.has(id))) sim.removeRemoteShip(id!);
+    for (const id of sim.shore.remotes.map((w) => w.remote).filter((id) => id && !here.has(id))) sim.shore.removeRemote(id!);
+  }
+
+  private mateName(id: string | null) {
+    return this.friends?.mates.find((m) => m.id === id)?.name ?? "A captain";
+  }
+
+  private onFriends(m: CrewInbox) {
+    const sim = this.sim;
+    switch (m.t) {
+      case "fx": {
+        const fx = m.fx;
+        if (fx.k === "balls") sim.addRemoteBalls(m.from, fx.side, fx.b);
+        else if (fx.k === "shots") sim.shore.addRemoteShots(m.from, fx.w, fx.aim, fx.b);
+        else if (fx.k === "swing") sim.shore.remoteSwing(m.from);
+        else if (fx.k === "power") {
+          const at = sim.mode === "foot" && sim.shore.hero ? sim.shore.hero : sim.player;
+          const fruit = fx.fruit as FruitId;
+          if (FRUITS[fruit] && Number.isFinite(fx.x) && Number.isFinite(fx.z) && Math.hypot(fx.x - at.x, fx.z - at.z) < 2000) {
+            sim.events.push({
+              k: "power", fruit, x: fx.x, z: fx.z, tx: fx.tx, tz: fx.tz, atSea: fx.sea, remote: true,
+              move: fx.move as Extract<SimEvent, { k: "power" }>["move"], awake: !!fx.awake,
+            });
+          }
+        }
+        break;
+      }
+      case "hit":
+        if (m.foot) sim.shore.takeHit(m.from, m.dmg);
+        else sim.takeShipHit(m.from, m.dmg, m.fire);
+        break;
+      case "down": {
+        const victim = this.mateName(m.from);
+        if (m.by && m.by === this.friends?.id) {
+          // You did it: their bounty makes yours.
+          const bounty = Math.round((m.foot ? 2_500_000 : 6_000_000) + m.bounty * (m.foot ? 0.05 : 0.12));
+          const gold = m.foot ? 60 : 160;
+          if (!m.foot) sim.save.sunk++;
+          sim.addBounty(bounty, gold, 0);
+          this.audio.coin();
+          this.notice(
+            `${m.foot ? `You cut down Captain ${victim}` : `You sank Captain ${victim}'s ship`}! +${shortBerries(bounty)} bounty · +${gold} gold`,
+            "bounty",
+          );
+          this.save();
+        } else if (m.by) {
+          this.notice(`${this.mateName(m.by)} ${m.foot ? "cut down" : "sank"} Captain ${victim}${m.foot ? "" : "'s ship"}!`, "info");
+        } else {
+          this.notice(m.foot ? `Captain ${victim} fell ashore.` : `Captain ${victim}'s ship went down.`, "info");
+        }
+        break;
+      }
+      case "joined":
+        this.audio.fanfare();
+        this.notice(`Captain ${m.name} sailed into your sea.`, "info");
+        break;
+      case "left":
+        this.notice(`Captain ${m.name} left your sea.`, "info");
+        break;
+      case "error":
+        this.notice(m.message, "danger");
+        break;
+    }
+  }
+
+  private friendsHud(): HudState["friends"] {
+    const link = this.friends;
+    if (!link) return null;
+    const sim = this.sim;
+    const mates: NonNullable<HudState["friends"]>["mates"] = [
+      {
+        id: link.id ?? "me",
+        name: sim.save.captain,
+        bounty: sim.save.bounty,
+        you: true,
+        ashore: sim.mode === "foot",
+        down: sim.player.sinking >= 0 || (sim.shore.hero?.dead ?? -1) >= 0,
+      },
+    ];
+    for (const m of link.mates) {
+      if (m.id === link.id) continue;
+      const s = link.latest(m.id);
+      mates.push({
+        id: m.id,
+        name: m.name,
+        bounty: s?.bounty ?? 0,
+        you: false,
+        ashore: !!s?.hero,
+        down: !!s && (s.ship.sink >= 0 || (s.hero?.dead ?? -1) >= 0),
+      });
+    }
+    return { code: link.code, connected: link.status === "open", mates };
   }
 
   private react(e: SimEvent) {
@@ -2254,6 +2464,11 @@ export class WrathwaterEngine {
           this.downReported = true;
           this.audio.sink(1);
           this.save();
+          if (this.friends) {
+            const pvp = this.sim.lastPvp;
+            const by = pvp && this.sim.time - pvp.at < 20 ? pvp.by : null;
+            this.friends.send({ t: "down", by, foot: e.k === "heroDown", bounty: this.sim.save.bounty });
+          }
           window.setTimeout(() => {
             this.releasePointer();
             this.cb.onSunk(e.k === "heroDown");
@@ -2564,6 +2779,7 @@ export class WrathwaterEngine {
       hidden: sim.hidden,
       compass: { heading: yaw, markers },
       night: this.renderer.night,
+      friends: this.friendsHud(),
     };
     this.lastHud = hud;
     this.cb.onHud(hud);
@@ -2753,6 +2969,21 @@ export class WrathwaterEngine {
         g.fillRect(x - 3, z - 3, 6, 6);
         continue;
       }
+      if (s.remote) {
+        // A friend: a purple arrow pointing where they sail.
+        g.save();
+        g.translate(x, z);
+        g.rotate(s.heading);
+        g.fillStyle = "#c084fc";
+        g.beginPath();
+        g.moveTo(6, 0);
+        g.lineTo(-4, 4);
+        g.lineTo(-4, -4);
+        g.closePath();
+        g.fill();
+        g.restore();
+        continue;
+      }
       g.fillStyle = { merchant: "#e7d7b0", pirate: "#ef4444", marine: "#60a5fa", player: "#fff" }[s.faction];
       g.beginPath();
       g.arc(x, z, 3.2, 0, Math.PI * 2);
@@ -2764,6 +2995,14 @@ export class WrathwaterEngine {
         g.arc(x, z, 6, 0, Math.PI * 2);
         g.stroke();
       }
+    }
+    for (const w of sim.shore.remotes) {
+      if (w.dead >= 0) continue;
+      const [x, z] = toMap(w.x, w.z);
+      g.fillStyle = "#c084fc";
+      g.beginPath();
+      g.arc(x, z, 3, 0, Math.PI * 2);
+      g.fill();
     }
     if (hero) {
       for (const w of sim.shore.walkers) {

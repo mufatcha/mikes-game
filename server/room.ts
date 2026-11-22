@@ -31,6 +31,8 @@ import { XP_FOR_PLAYING, XP_FOR_WINNING, clampLevel, sanitizeLevels, type ClassL
 export interface SocketData {
   code: string;
   clientId: string;
+  /** School Wars match, or a Wrathwater crew. */
+  game: "school" | "sea";
 }
 
 interface Client {
