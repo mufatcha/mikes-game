@@ -24,6 +24,7 @@ import {
 import { Shore, type WalkerKind } from "./foot";
 import { Hazards, type WeatherKind } from "./hazards";
 import { HOME_ISLAND, produce } from "./home";
+import { crewFx, raceFx, syncMates } from "./crew";
 import {
   FOODS,
   FRUIT_MOVES,
@@ -788,6 +789,8 @@ export class Sim {
     this.syncEscorts();
     if (!this.save.reachSeen && p.x > REACH_X) this.save.reachSeen = true;
     produce(this.save.home, this.save.playTime);
+    // Every sailor has a name: new ones sign on, lost ones are gone (and the ship's bonuses follow).
+    if (syncMates(this.save)) this.refreshPlayerStats();
     this.towerFire();
     if (this.mode === "ship" && p.sinking < 0 && inStormwall(p.x)) {
       const small = this.save.shipTier < 2;
@@ -1550,7 +1553,7 @@ export class Sim {
   addBounty(bounty: number, gold: number, heat: number) {
     const before = rankFor(this.save.bounty).index;
     this.save.bounty += bounty;
-    this.save.gold += Math.round(gold * (this.built("vault") ? 1.15 : 1));
+    this.save.gold += Math.round(gold * (this.built("vault") ? 1.15 : 1) * raceFx(this.save.race).gold * crewFx(this.save.mates).gold);
     this.addHeat(heat);
     const after = rankFor(this.save.bounty, this.save.side);
     if (after.index > before) this.events.push({ k: "rank", title: after.title });

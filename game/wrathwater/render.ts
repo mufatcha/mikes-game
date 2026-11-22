@@ -6,12 +6,14 @@ import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
 import { Effects, ParticleLayer, fxState, puff, type PuffKind } from "./fx";
 import type { WwSettings } from "./settings";
+import { RACES, type Mate } from "./crew";
 import { WEAPONS, type WeaponId } from "./items";
 import { buildInterior, disposeInterior } from "./interior";
 import { buildIsland, disposeIsland } from "./land";
 import { HOME_ISLAND } from "./home";
 import { WorldPanel } from "./panel";
 import {
+  applyEmblem,
   buildBackpack,
   buildStructures,
   buildBuriedMark,
@@ -29,11 +31,22 @@ import {
   setCannons,
   weaponMeshes,
   WEAPON_TIP,
+  type PersonLook,
   type PersonVisual,
   type ShipVisual,
 } from "./models";
 import { forward, sideNormal, type Sim, type SimEvent, type Side } from "./sim";
 import { HAVEN, ISLANDS, VOLCANO, WAVES, groundHeight, hillProfile, islandAt, waveHeight, waveState } from "./world";
+
+/** How someone of yours looks: your own race, or a crewmate's race, coat and hat. */
+function lookFor(sim: Sim, w: { kind: string; mate?: number }): PersonLook {
+  if (w.kind === "hero") return { skin: RACES[sim.save.race].skin, feature: RACES[sim.save.race].feature };
+  if (w.kind === "crew") {
+    const m = sim.save.mates.find((x) => x.id === w.mate);
+    if (m) return { skin: RACES[m.race].skin, feature: RACES[m.race].feature, coat: m.coat, hat: m.hat };
+  }
+  return {};
+}
 
 /** Let everything in a model cast and catch sun shadows (they only show when shadows are on). */
 function castShadows(o: THREE.Object3D) {
@@ -1426,6 +1439,7 @@ export class SeaRenderer {
       if (!v) {
         v = buildShip(s);
         castShadows(v.group);
+        v.group.userData.emblem = "";
         this.ships.set(s.id, v);
         this.scene.add(v.group);
       }
@@ -1435,9 +1449,17 @@ export class SeaRenderer {
         (v.flag.material as THREE.MeshStandardMaterial).color.set("#f8fafc");
         (v.flag.material as THREE.MeshStandardMaterial).needsUpdate = true;
       }
+      if (s === sim.player || s.escort) {
+        const e = sim.save.emblem;
+        const key = `${e.shape}${e.fg}${e.bg}`;
+        if (v.group.userData.emblem !== key) {
+          v.group.userData.emblem = key;
+          applyEmblem(v, e);
+        }
+      }
       if (s === sim.player) {
         setCannons(v, s);
-        this.syncCrew(v, s, Math.min(sim.save.crew, s.cls.length > 200 ? 12 : s.cls.length > 160 ? 9 : 6), t);
+        this.syncCrew(v, s, sim.save.mates.slice(0, s.cls.length > 200 ? 12 : s.cls.length > 160 ? 9 : 6), t);
         // What you've built on deck.
         const key = sim.save.structures.join(",");
         if (v.group.userData.structures !== key) {
@@ -1517,7 +1539,7 @@ export class SeaRenderer {
       seen.add(w.id);
       let v = this.people.get(w.id);
       if (!v) {
-        v = buildPerson(w.kind);
+        v = buildPerson(w.kind, lookFor(sim, w));
         castShadows(v.group);
         this.people.set(w.id, v);
         this.scene.add(v.group);
@@ -1598,8 +1620,12 @@ export class SeaRenderer {
   }
 
   /** Your hired crew stand at their stations along the deck, facing the guns, swaying with the ship. */
-  private syncCrew(v: ShipVisual, s: Sim["player"], n: number, t: number) {
-    if (v.crew.length !== n) {
+  private syncCrew(v: ShipVisual, s: Sim["player"], mates: Mate[], t: number) {
+    const n = mates.length;
+    // Rebuilt when the crew (or how they look) changes.
+    const key = mates.map((m) => `${m.id}${m.race}${m.coat}${m.hat}`).join();
+    if (v.group.userData.crewKey !== key) {
+      v.group.userData.crewKey = key;
       for (const p of v.crew) {
         v.group.remove(p.group);
         disposePerson(p);
@@ -1613,7 +1639,9 @@ export class SeaRenderer {
         const side = i % 2 ? 1 : -1;
         const k = Math.floor(i / 2);
         const along = perSide <= 1 ? L * 0.05 : L * (0.28 - (0.5 * k) / (perSide - 1));
-        const p = buildPerson("sailor");
+        const m = mates[i];
+        const p = buildPerson("crew", { skin: RACES[m.race].skin, feature: RACES[m.race].feature, coat: m.coat, hat: m.hat });
+        castShadows(p.group);
         p.group.position.set(along + (side > 0 ? 3 : -3), deck, side * B * 0.3);
         p.group.rotation.y = -side * (Math.PI / 2);
         v.group.add(p.group);

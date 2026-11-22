@@ -5,6 +5,7 @@
 import { FRUIT_IDS, ITEMS, PLAYER_FOOT_HP, WEAPONS, WEAPON_ORDER, skillEffects, type FruitId, type ItemId, type StretchMove, type WeaponId } from "./items";
 import { giverName } from "./quests";
 import { HOME_ISLAND, HOME_PRICE, homeLayout } from "./home";
+import { raceFx } from "./crew";
 import type { Sim } from "./sim";
 import { BEACH_TOP, COUNTER, ISLANDS, doorAxis, groundHeight, islandAt, waveHeight, type Building, type BuildingKind, type Island, type LootSpot, type ServiceKind } from "./world";
 
@@ -43,6 +44,8 @@ export interface Walker {
   sinkAt?: number;
   /** When this enemy last fought (your crew go for enemies who are fighting). */
   engaged?: number;
+  /** One of your crew: which crewmate (for their name and look). */
+  mate?: number;
 }
 
 export interface Shot {
@@ -172,7 +175,7 @@ export class Shore {
     const z = isl.z + Math.sin(a) * isl.radius * 0.84;
     this.hero = this.makeWalker("hero", isl.index, x, z, this.sim.save.equipped);
     const fx = skillEffects(this.sim.save.skills);
-    this.hero.maxHp = fx.maxHp;
+    this.hero.maxHp = fx.maxHp + raceFx(this.sim.save.race).health;
     this.hero.hp = fx.maxHp;
     this.hero.heading = a + Math.PI;
     // Up to six of your crew come ashore with you.
@@ -181,6 +184,7 @@ export class Shore {
     for (let i = 0; i < n; i++) {
       const b = a + (i - (n - 1) / 2) * 0.35;
       const ally = this.makeWalker("crew", isl.index, x + Math.cos(b) * 26, z + Math.sin(b) * 26, "cutlass");
+      ally.mate = this.sim.save.mates[i]?.id;
       ally.maxHp = 90;
       ally.hp = 90;
       this.allies.push(ally);
@@ -294,7 +298,8 @@ export class Shore {
     const hidden = this.sim.hidden;
     const ground = groundHeight(h.x, h.z);
     h.swimming = ground === null;
-    let speed = h.swimming ? SWIM : inp.sprint ? SPRINT : WALK;
+    const rfx = raceFx(this.sim.save.race);
+    let speed = h.swimming ? SWIM * rfx.swim : (inp.sprint ? SPRINT : WALK) * rfx.run;
     if (hidden) speed *= 1.35;
     speed *= skillEffects(this.sim.save.skills).speed;
     if (this.sim.tailwind) speed *= 1.7;
@@ -431,7 +436,7 @@ export class Shore {
     h.swing = 0;
     if (wpn.kind === "melee") {
       this.sim.events.push({ k: "swing", x: h.x, z: h.z, byHero: true });
-      this.meleeHit(h, wpn.damage * sk.melee, wpn.range, 0.55);
+      this.meleeHit(h, wpn.damage * sk.melee * raceFx(this.sim.save.race).melee, wpn.range, 0.55);
       // A supply crate in front of you breaks open.
       const fx = Math.cos(h.heading);
       const fz = Math.sin(h.heading);
@@ -473,7 +478,7 @@ export class Shore {
     for (const t of this.walkers) {
       if (t.dead >= 0) continue;
       if (Math.hypot(t.x - x, t.z - z) > HERO_RADIUS + 4 || y < t.y - 2 || y > t.y + 21) continue;
-      this.damageWalker(t, wpn.damage * skillEffects(this.sim.save.skills).melee, true);
+      this.damageWalker(t, wpn.damage * skillEffects(this.sim.save.skills).melee * raceFx(this.sim.save.race).melee, true);
       result = "hit";
     }
     return result;
@@ -608,6 +613,7 @@ export class Shore {
     if (this.sim.awakened && gun) return;
     const rubber = this.sim.save.fruit === "gomu" && gun;
     if (this.sim.ironSkin) amount *= 0.25;
+    amount *= raceFx(this.sim.save.race).armor;
     h.hp -= rubber ? amount * 0.5 : this.sim.awakened ? amount * 0.5 : amount;
     h.hurt = 0.3;
     this.lastHeroHit = this.sim.time;

@@ -3,6 +3,7 @@ import * as THREE from "three";
 import type { Faction } from "./data";
 import type { Walker, WalkerKind } from "./foot";
 import { FRUITS, WEAPONS, type FruitId, type WeaponId } from "./items";
+import { drawEmblem, type Emblem } from "./crew";
 import type { Ship } from "./sim";
 
 // ---------------------------------------------------------------- textures
@@ -45,6 +46,41 @@ export function drawSkull(g: CanvasRenderingContext2D, cx: number, cy: number, s
   g.arc(cx + s * 0.2, cy - s * 0.02, s * 0.14, 0, Math.PI * 2);
   g.fill();
   g.restore();
+}
+
+/** Your sails (and flag): your colors, with your emblem. */
+export function emblemSailTexture(e: Emblem) {
+  return canvasTexture(`sail-emblem-${e.shape}-${e.fg}-${e.bg}`, 256, 256, (g) => {
+    g.fillStyle = e.bg;
+    g.fillRect(0, 0, 256, 256);
+    for (let i = 0; i < 400; i++) {
+      g.fillStyle = `rgba(0,0,0,${Math.random() * 0.05})`;
+      g.fillRect(Math.random() * 256, Math.random() * 256, 3 + Math.random() * 12, 2 + Math.random() * 6);
+    }
+    g.strokeStyle = "rgba(0,0,0,0.13)";
+    g.lineWidth = 2;
+    for (let x = 32; x < 256; x += 32) {
+      g.beginPath();
+      g.moveTo(x, 0);
+      g.lineTo(x, 256);
+      g.stroke();
+    }
+    drawEmblem(g, 128, 118, 130, e.shape, e.fg);
+  });
+}
+
+/** Put your emblem on a ship of yours (sails and flag). */
+export function applyEmblem(v: ShipVisual, e: Emblem) {
+  const tex = emblemSailTexture(e);
+  for (const s of v.sails) {
+    const m = s.material as THREE.MeshStandardMaterial;
+    m.map = tex;
+    m.needsUpdate = true;
+  }
+  const fm = v.flag.material as THREE.MeshStandardMaterial;
+  fm.map = tex;
+  fm.color.set("#ffffff");
+  fm.needsUpdate = true;
 }
 
 export function sailTexture(faction: Faction) {
@@ -619,9 +655,18 @@ function limb(w: number, h: number, d: number, mat: THREE.Material, pivotY: numb
 }
 
 /** A small low-poly person, about 17 units tall, facing +x. */
-export function buildPerson(kind: PersonKind): PersonVisual {
+/** Someone's own look: their race's skin and features, a coat color and a hat. */
+export interface PersonLook {
+  skin?: string;
+  feature?: "none" | "fins" | "feathers" | "ears" | "stone";
+  coat?: string;
+  hat?: "bandana" | "cap" | "tricorn" | "none";
+}
+
+export function buildPerson(kind: PersonKind, look: PersonLook = {}): PersonVisual {
   const c = PERSON_COLORS[kind];
-  const coat = new THREE.MeshStandardMaterial({ color: c.coat, roughness: 0.85 });
+  const coat = new THREE.MeshStandardMaterial({ color: look.coat ?? c.coat, roughness: 0.85 });
+  const skin = look.skin ? new THREE.MeshStandardMaterial({ color: look.skin, roughness: look.feature === "stone" ? 1 : 0.8, flatShading: look.feature === "stone" }) : skinMat;
   const pants = new THREE.MeshStandardMaterial({ color: c.pants, roughness: 0.9 });
   const hatMat = new THREE.MeshStandardMaterial({ color: c.hat, roughness: 0.7 });
   const trim = new THREE.MeshStandardMaterial({ color: c.trim, roughness: 0.5, metalness: 0.3 });
@@ -637,16 +682,46 @@ export function buildPerson(kind: PersonKind): PersonVisual {
   torso.position.y = 10;
   const belt = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.9, 5.4), trim);
   belt.position.y = 7.6;
-  const head = new THREE.Mesh(new THREE.SphereGeometry(2.1, 12, 10), skinMat);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(2.1, look.feature === "stone" ? 6 : 12, look.feature === "stone" ? 5 : 10), skin);
   head.position.y = 15;
+  // Race features.
+  if (look.feature === "fins") {
+    for (const z of [-2.1, 2.1]) {
+      const fin = new THREE.Mesh(new THREE.ConeGeometry(0.9, 2.6, 4), skin);
+      fin.position.set(-0.3, 15.4, z);
+      fin.rotation.x = z > 0 ? -1.2 : 1.2;
+      body.add(fin);
+    }
+  } else if (look.feature === "ears") {
+    for (const z of [-1.3, 1.3]) {
+      const ear = new THREE.Mesh(new THREE.ConeGeometry(0.7, 1.8, 4), skin);
+      ear.position.set(0, 17.3, z);
+      body.add(ear);
+    }
+  } else if (look.feature === "feathers") {
+    const crest = new THREE.MeshStandardMaterial({ color: "#f59e0b", roughness: 0.6 });
+    for (let i = 0; i < 3; i++) {
+      const f = new THREE.Mesh(new THREE.ConeGeometry(0.4, 3.2, 4), crest);
+      f.position.set(-0.8 - i * 0.6, 16.9 - i * 0.4, 0);
+      f.rotation.z = 0.9 + i * 0.2;
+      body.add(f);
+    }
+  } else if (look.feature === "stone") {
+    const brow = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.8, 3.6), skin);
+    brow.position.set(1.5, 15.8, 0);
+    body.add(brow);
+  }
   const armL = limb(1.6, 6, 1.6, coat, 12.6);
   armL.position.z = -3.4;
   const armR = limb(1.6, 6, 1.6, coat, 12.6);
   armR.position.z = 3.4;
   body.add(legL, legR, torso, belt, head, armL, armR);
 
-  // Hats tell factions apart at a glance.
-  if (kind === "hero" || kind === "captain") {
+  // Hats tell factions apart at a glance (your crew wear whatever you give them).
+  const hat = look.hat ?? (kind === "hero" || kind === "captain" ? "tricorn" : kind === "marine" ? "cap" : "bandana");
+  if (hat === "none") {
+    // Bare-headed.
+  } else if (hat === "tricorn") {
     const brim = new THREE.Mesh(new THREE.CylinderGeometry(3.6, 3.6, 0.5, 3), hatMat);
     brim.position.y = 16.8;
     brim.rotation.y = Math.PI / 6;
@@ -667,7 +742,7 @@ export function buildPerson(kind: PersonKind): PersonVisual {
       flap.position.set(-2.8, 12.6, 0);
       body.add(pack, flap);
     }
-  } else if (kind === "marine") {
+  } else if (hat === "cap") {
     const cap = new THREE.Mesh(new THREE.CylinderGeometry(2.3, 2.3, 1.6, 12), hatMat);
     cap.position.y = 16.8;
     const visor = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.3, 3), trim);

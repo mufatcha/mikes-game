@@ -26,6 +26,8 @@ import {
 import type { HudState, Notice, WrathwaterEngine } from "@/game/wrathwater/engine";
 import WrathwaterTouch from "./WrathwaterTouch";
 import WrathwaterSettings from "./WrathwaterSettings";
+import WrathwaterCrew from "./WrathwaterCrew";
+import { RACES, RACE_IDS, type RaceId } from "@/game/wrathwater/crew";
 import { PAD_BACK_EVENT, setPadGameplay } from "@/lib/gamepad";
 import {
   FRUITS,
@@ -109,10 +111,11 @@ export default function WrathwaterApp() {
       }}
       onNew={() => setScreen("naming")}
       onCancelNew={() => setScreen("menu")}
-      onStart={(captain, side) => {
+      onStart={(captain, side, race) => {
         deleteSave();
         const s = newSave(captain);
         s.side = side;
+        s.race = race;
         writeSave(s);
         setSave(s);
         setScreen("playing");
@@ -136,12 +139,13 @@ function TitleMenu({
   onContinue: () => void;
   onNew: () => void;
   onCancelNew: () => void;
-  onStart: (captain: string, side: "pirate" | "marine") => void;
+  onStart: (captain: string, side: "pirate" | "marine", race: RaceId) => void;
 }) {
   const profile = useProfile();
   const keeps = useStorageWorks();
   const [name, setName] = useState("");
   const [side, setSide] = useState<"pirate" | "marine">("pirate");
+  const [race, setRace] = useState<RaceId>("human");
   const [help, setHelp] = useState(false);
   const [settings, setSettings] = useState(false);
   const [account, setAccount] = useState(false);
@@ -176,7 +180,7 @@ function TitleMenu({
             onSubmit={(e) => {
               e.preventDefault();
               const captain = name.trim() || profile?.name || "";
-              if (captain) onStart(captain.slice(0, 20), side);
+              if (captain) onStart(captain.slice(0, 20), side, race);
             }}
           >
             <label className="font-serif text-xs font-semibold uppercase tracking-[0.3em] text-zinc-400">Name your captain</label>
@@ -205,6 +209,23 @@ function TitleMenu({
                   <p className="text-[11px] text-zinc-300">{text}</p>
                 </button>
               ))}
+            </div>
+            <div>
+              <p className="mb-1 font-serif text-xs font-semibold uppercase tracking-[0.3em] text-zinc-400">Your race</p>
+              <div className="grid grid-cols-5 gap-1">
+                {RACE_IDS.map((id) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setRace(id)}
+                    className={`flex flex-col items-center rounded-lg p-1.5 text-[11px] font-semibold ring-1 ${race === id ? "bg-amber-900/60 text-white ring-amber-400" : "bg-white/5 text-zinc-300 ring-white/10 hover:bg-white/10"}`}
+                  >
+                    <span className="mb-1 h-5 w-5 rounded-full ring-2 ring-white/20" style={{ background: RACES[id].skin }} />
+                    {RACES[id].name}
+                  </button>
+                ))}
+              </div>
+              <p className="mt-1 text-[11px] text-zinc-300">{RACES[race].you}.</p>
             </div>
             {existing && (
               <p className="text-xs text-red-300">
@@ -1142,6 +1163,7 @@ function CheatMenu({ engine, onClose }: { engine: WrathwaterEngine; onClose: () 
 
 function Inventory({ engine, onClose }: { engine: WrathwaterEngine; onClose: () => void }) {
   const [, setTick] = useState(0);
+  const [crewOpen, setCrewOpen] = useState(false);
   const refresh = () => setTick((t) => t + 1);
   const save = engine.sim.save;
   const inHaven = engine.sim.inHaven;
@@ -1151,6 +1173,10 @@ function Inventory({ engine, onClose }: { engine: WrathwaterEngine; onClose: () 
         <h2 className="font-serif text-3xl font-black uppercase tracking-wide">Inventory</h2>
         <span className="text-lg font-bold text-amber-300">{save.gold.toLocaleString("en-US")} gold</span>
       </div>
+      <button type="button" onClick={() => setCrewOpen(true)} className="mt-3 w-full rounded-lg bg-white/5 py-2 text-sm font-semibold text-zinc-200 ring-1 ring-white/10 hover:bg-white/10">
+        Your crew and emblem ({save.mates.length} crewmates)
+      </button>
+      {crewOpen && <WrathwaterCrew engine={engine} onClose={() => setCrewOpen(false)} />}
       <CaptainSection engine={engine} refresh={refresh} />
       <ItemsSection engine={engine} refresh={refresh} />
 
@@ -1907,6 +1933,7 @@ function DeckAndFleet({ engine, refresh }: { engine: WrathwaterEngine; refresh: 
 /** Blackwater Cove's tavern: sailors looking for a ship. */
 function Tavern({ engine, onClose }: { engine: WrathwaterEngine; onClose: () => void }) {
   const [, setTick] = useState(0);
+  const [crewOpen, setCrewOpen] = useState(false);
   const save = engine.sim.save;
   const tier = shipTier(save.shipTier);
   const m = manning(save.shipTier, flagshipCrew(save.shipTier, save.crew));
@@ -1947,6 +1974,8 @@ function Tavern({ engine, onClose }: { engine: WrathwaterEngine; onClose: () => 
       </div>
       {room <= 0 && tier.tier < 4 && <p className="mt-2 text-xs text-zinc-500">No room for more: buy an escort brig at the shipwright (each holds 8 more), or a bigger ship.</p>}
       <FoodShop engine={engine} refresh={() => setTick((t) => t + 1)} />
+      <PanelButton onClick={() => setCrewOpen(true)}>Your crew and emblem</PanelButton>
+      {crewOpen && <WrathwaterCrew engine={engine} onClose={() => setCrewOpen(false)} />}
       <PanelButton primary onClick={onClose}>
         Leave the tavern
       </PanelButton>

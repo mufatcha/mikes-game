@@ -1,4 +1,5 @@
 /** Wrathwater: game data — ships, upgrades, bounty ranks. All sizes are in world units (a ship is ~40 long). */
+import { crewFx, raceFx, type Mate, type RaceId } from "./crew";
 
 export type Faction = "player" | "merchant" | "pirate" | "marine";
 
@@ -239,19 +240,21 @@ export function manning(tier: number, crew: number) {
 }
 
 /** Your ship's stats with its size, upgrades and crew applied. */
-export function playerStats(s: { upgrades: Upgrades; shipTier?: number; crew?: number; structures?: StructureId[] }) {
+export function playerStats(s: { upgrades: Upgrades; shipTier?: number; crew?: number; structures?: StructureId[]; race?: RaceId; mates?: Mate[] }) {
+  const cfx = crewFx(s.mates ?? []);
+  const rfx = raceFx(s.race ?? "human");
   const u = s.upgrades;
   const base = SHIP_CLASSES.player;
   const t = shipTier(s.shipTier ?? 1);
   const m = manning(t.tier, flagshipCrew(t.tier, s.crew ?? 0));
   const built = s.structures ?? [];
   return {
-    hull: base.hull + u.hull * 90 + t.hull,
-    speed: base.speed * (1 + u.sails * 0.09) * t.speed * m.speed * (built.includes("figurehead") ? 1.06 : 1),
+    hull: (base.hull + u.hull * 90 + t.hull) * cfx.hull,
+    speed: base.speed * (1 + u.sails * 0.09) * t.speed * m.speed * (built.includes("figurehead") ? 1.06 : 1) * cfx.speed * rfx.shipSpeed,
     turn: base.turn * (1 + u.sails * 0.09) * t.turn * m.turn,
     cannonsPerSide: base.cannonsPerSide + u.cannons + t.cannons,
-    damage: base.damage * (1 + u.powder * 0.18) * t.damage * (built.includes("swivel") ? 1.15 : 1),
-    reload: base.reload * Math.pow(0.89, u.crew) * m.reload,
+    damage: base.damage * (1 + u.powder * 0.18) * t.damage * (built.includes("swivel") ? 1.15 : 1) * cfx.damage,
+    reload: base.reload * Math.pow(0.89, u.crew) * m.reload * cfx.reload,
     range: base.range + u.cannons * 12 + t.range,
   };
 }

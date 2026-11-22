@@ -29,6 +29,7 @@ import { giverName, makeQuest, type Quest } from "./quests";
 import { HOME_BUILDINGS, HOME_ISLAND, HOME_PRICE, type HomeBuildingId } from "./home";
 import { loadSettings, onSettings, type KeyAction, type WwSettings } from "./settings";
 import type { MusicMood } from "./audio";
+import { newMate, raceFx, type HatStyle, type Mate } from "./crew";
 import { SeaAudio } from "./audio";
 import {
   FRUITS,
@@ -678,6 +679,7 @@ export class WrathwaterEngine {
   gainXp(n: number) {
     if (n <= 0) return;
     const before = levelFromXp(this.sim.save.xp).level;
+    n = Math.round(n * raceFx(this.sim.save.race).xp);
     this.sim.save.xp += n;
     const after = levelFromXp(this.sim.save.xp).level;
     if (after > before) {
@@ -695,14 +697,14 @@ export class WrathwaterEngine {
     // More health right away.
     const h = this.sim.shore.hero;
     if (h && id === "vitality") {
-      h.maxHp = skillEffects(s.skills).maxHp;
+      h.maxHp = skillEffects(s.skills).maxHp + raceFx(s.race).health;
       h.hp = Math.min(h.maxHp, h.hp + 15);
     }
     this.afterPurchase();
     // Say exactly what changed, so you can tell it took.
     const fx = skillEffects(s.skills);
     const now = {
-      vitality: `max health is now ${fx.maxHp}`,
+      vitality: `max health is now ${fx.maxHp + raceFx(s.race).health}`,
       strength: `blades and fists hit ${Math.round((fx.melee - 1) * 100)}% harder`,
       agility: `you run ${Math.round((fx.speed - 1) * 100)}% faster`,
       marksman: `guns hit ${Math.round((fx.gunDamage - 1) * 100)}% harder and are ready ${Math.round((1 - fx.gunCooldown) * 100)}% sooner`,
@@ -827,6 +829,41 @@ export class WrathwaterEngine {
     this.notice(`Quest complete: ${q.title}! +${q.gold} gold, +${q.xp} XP`, "bounty");
     this.gainXp(q.xp);
     this.save();
+  }
+
+  // ---------------------------------------------------------------- your crew
+
+  /** Change a crewmate's name or look. */
+  editMate(id: number, patch: Partial<Pick<Mate, "name" | "coat" | "hat">>) {
+    const m = this.sim.save.mates.find((x) => x.id === id);
+    if (!m) return;
+    if (patch.name !== undefined) m.name = patch.name.slice(0, 24) || m.name;
+    if (patch.coat) m.coat = patch.coat;
+    if (patch.hat) m.hat = patch.hat as HatStyle;
+    this.save();
+  }
+
+  /** Let a crewmate go. */
+  dismissMate(id: number) {
+    const s = this.sim.save;
+    const i = s.mates.findIndex((x) => x.id === id);
+    if (i < 0) return;
+    const [m] = s.mates.splice(i, 1);
+    s.crew = s.mates.length;
+    this.sim.refreshPlayerStats();
+    this.notice(`${m.name} takes their pay and goes ashore.`, "info");
+    this.save();
+  }
+
+  /** Change your crew's emblem. */
+  setEmblem(e: Partial<SaveData["emblem"]>) {
+    Object.assign(this.sim.save.emblem, e);
+    this.save();
+  }
+
+  /** A fresh random crewmate (used by the cheat menu's full crew). */
+  get randomMate(): Mate {
+    return newMate(Date.now());
   }
 
   // ---------------------------------------------------------------- your island
@@ -2551,7 +2588,7 @@ export class WrathwaterEngine {
     const me = hero ?? sim.player;
     const R = size / 2;
     // A lookout tower lets you see farther.
-    const span = (hero ? 700 : 2600) * (sim.built("lookout") ? 1.6 : 1);
+    const span = (hero ? 700 : 2600) * (sim.built("lookout") ? 1.6 : 1) * raceFx(sim.save.race).sight;
     const k = R / span;
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.clearRect(0, 0, size, size);

@@ -20,6 +20,7 @@ import {
 } from "./items";
 import { cleanQuest, type Quest } from "./quests";
 import { cleanHome, newHome, type HomeState } from "./home";
+import { DEFAULT_EMBLEM, RACE_IDS, cleanEmblem, cleanMates, type Emblem, type Mate, type RaceId } from "./crew";
 
 /** Progress kept between visits, in this browser only. */
 export interface SaveData {
@@ -83,6 +84,12 @@ export interface SaveData {
   introSeen: boolean;
   /** Story moments you've already had (so each happens once). */
   storyBeats: string[];
+  /** Your race, chosen when the voyage starts. */
+  race: RaceId;
+  /** Your crewmates by name (as many as `crew`). */
+  mates: Mate[];
+  /** Your crew's emblem on your sails and flag. */
+  emblem: Emblem;
 }
 
 export const SAVE_KEY = "ww.save.v1";
@@ -131,6 +138,9 @@ export function newSave(captain: string): SaveData {
     home: newHome(),
     introSeen: false,
     storyBeats: [],
+    race: "human",
+    mates: [],
+    emblem: { ...DEFAULT_EMBLEM },
   };
 }
 
@@ -189,6 +199,9 @@ export function loadSave(): SaveData | null {
       // Captains from before the story began have already set sail.
       introSeen: s.introSeen ?? true,
       storyBeats: Array.isArray(s.storyBeats) ? s.storyBeats.filter((x): x is string => typeof x === "string") : [],
+      race: RACE_IDS.includes(s.race as RaceId) ? (s.race as RaceId) : "human",
+      mates: cleanMates(s.mates),
+      emblem: cleanEmblem(s.emblem),
     };
   } catch {
     return null;
