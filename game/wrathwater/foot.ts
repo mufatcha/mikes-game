@@ -963,7 +963,7 @@ export class Shore {
   // ---------------------------------------------------------------- NPCs
 
   private makeWalker(kind: WalkerKind, island: number, x: number, z: number, weapon: WeaponId): Walker {
-    const hp = kind === "captain" ? 190 : kind === "marine" ? 70 : kind === "tribal" ? 80 : kind === "bandit" ? 55 : PLAYER_FOOT_HP;
+    const hp = kind === "captain" ? 190 : kind === "marine" ? 70 : kind === "tribal" ? 120 : kind === "bandit" ? 55 : PLAYER_FOOT_HP;
     return {
       id: this.nextId++,
       kind,
@@ -1081,7 +1081,7 @@ export class Shore {
           w.cooldown = wpn.cooldown + rand(0.9, 1.6);
           w.swing = 0;
           this.sim.events.push({ k: "swing", x: w.x, z: w.z, byHero: false });
-          const dmg = w.kind === "captain" ? 18 : w.kind === "tribal" ? 10 : w.kind === "bandit" ? 7 : 8;
+          const dmg = w.kind === "captain" ? 18 : w.kind === "tribal" ? 14 : w.kind === "bandit" ? 7 : 8;
           if (d < wpn.range + HERO_RADIUS + 4) this.hurtHero(h, dmg, w);
         }
       }

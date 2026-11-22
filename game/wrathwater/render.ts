@@ -79,6 +79,57 @@ function buildSirenRock() {
   return g;
 }
 
+/** A whirlpool: dark rings of churning water spiralling down into a black eye. */
+function buildWhirlpool(radius: number) {
+  const g = new THREE.Group();
+  const tex = (() => {
+    const c = document.createElement("canvas");
+    c.width = c.height = 256;
+    const x = c.getContext("2d")!;
+    const grad = x.createRadialGradient(128, 128, 8, 128, 128, 128);
+    grad.addColorStop(0, "rgba(2,8,14,1)");
+    grad.addColorStop(0.35, "rgba(12,40,56,0.9)");
+    grad.addColorStop(1, "rgba(30,80,100,0)");
+    x.fillStyle = grad;
+    x.fillRect(0, 0, 256, 256);
+    // Spiral arms of foam.
+    x.strokeStyle = "rgba(220,240,250,0.55)";
+    x.lineWidth = 5;
+    for (let arm = 0; arm < 4; arm++) {
+      x.beginPath();
+      for (let i = 0; i <= 60; i++) {
+        const t = i / 60;
+        const a = arm * (Math.PI / 2) + t * Math.PI * 3;
+        const r = 12 + t * 112;
+        const px = 128 + Math.cos(a) * r;
+        const py = 128 + Math.sin(a) * r;
+        if (i) x.lineTo(px, py);
+        else x.moveTo(px, py);
+      }
+      x.stroke();
+    }
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    return t;
+  })();
+  const disc = new THREE.Mesh(new THREE.CircleGeometry(radius, 48), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false }));
+  disc.rotation.x = -Math.PI / 2;
+  g.add(disc);
+  return g;
+}
+
+/** A waterspout: a tall twisting grey funnel from the sea up into the clouds. */
+function buildWaterspout() {
+  const g = new THREE.Group();
+  const mat = new THREE.MeshStandardMaterial({ color: "#9aa7b0", transparent: true, opacity: 0.55, roughness: 1, depthWrite: false, side: THREE.DoubleSide });
+  const funnel = new THREE.Mesh(new THREE.CylinderGeometry(55, 14, 520, 16, 6, true), mat);
+  funnel.position.y = 260;
+  const skirt = new THREE.Mesh(new THREE.CylinderGeometry(30, 70, 40, 16, 1, true), mat);
+  skirt.position.y = 18;
+  g.add(funnel, skirt);
+  return g;
+}
+
 /** The Gnashjaw: a great sea serpent, its coils arching out of the water. */
 function buildSerpent() {
   const g = new THREE.Group();
@@ -985,12 +1036,12 @@ export class SeaRenderer {
     const hz = sim.hazards;
     const a = hz.weatherAmount;
     const kind = hz.weather;
-    const gloom = kind === "storm" ? 0.65 : kind === "rain" ? 0.35 : kind === "fog" ? 0.15 : 0;
+    const gloom = kind === "hurricane" ? 0.85 : kind === "storm" ? 0.65 : kind === "rain" ? 0.35 : kind === "fog" ? 0.15 : 0;
     const grey = new THREE.Color(0.32, 0.34, 0.38);
     this.fog.color.lerp(grey, gloom * a);
     // Fog and storms close in.
-    const near = kind === "fog" ? 120 : kind === "storm" ? 300 : 650;
-    const far = kind === "fog" ? 900 : kind === "storm" ? 1500 : kind === "rain" ? 2200 : 2700;
+    const near = kind === "fog" ? 120 : kind === "hurricane" ? 80 : kind === "storm" ? 300 : 650;
+    const far = kind === "fog" ? 900 : kind === "hurricane" ? 1000 : kind === "storm" ? 1500 : kind === "rain" ? 2200 : 2700;
     this.fog.near = (650 + (near - 650) * a) * this.viewScale;
     this.fog.far = (2700 + (far - 2700) * a) * this.viewScale;
     this.skyUniforms.uHorizon.value.lerp(grey, gloom * a);
@@ -1005,12 +1056,56 @@ export class SeaRenderer {
     const waves = this.oceanUniforms.uWaves.value as THREE.Vector4[];
     waves.forEach((w, i) => (w.z = WAVES[i][2] * waveState.scale));
     // Rain falls all around you.
-    if ((kind === "rain" || kind === "storm") && a > 0.05) {
-      const n = Math.round((kind === "storm" ? 90 : 50) * a * Math.min(dt, 0.05) * 60);
+    if ((kind === "rain" || kind === "storm" || kind === "hurricane") && a > 0.05) {
+      const n = Math.round((kind === "hurricane" ? 150 : kind === "storm" ? 90 : 50) * a * Math.min(dt, 0.05) * 60);
       const c = this.camTarget;
+      // A hurricane drives the rain sideways.
+      const wind = kind === "hurricane" ? 900 : kind === "storm" ? 60 : 0;
+      const wx = Math.cos(sim.hazards.windDir) * wind;
+      const wz = Math.sin(sim.hazards.windDir) * wind;
       for (let i = 0; i < n; i++) {
-        puff(this.smoke, this.glow, "rain", c.x + (Math.random() - 0.5) * 500, c.y + 120 + Math.random() * 80, c.z + (Math.random() - 0.5) * 500, kind === "storm" ? 60 : 0, 0);
+        puff(this.smoke, this.glow, "rain", c.x + (Math.random() - 0.5) * 500, c.y + 120 + Math.random() * 80, c.z + (Math.random() - 0.5) * 500, wx, wz);
       }
+    }
+  }
+
+  private vortexViews = new Map<number, THREE.Object3D>();
+
+  /** Whirlpools (a dark spinning funnel in the water) and waterspouts (a twisting grey column). */
+  private syncVortices(sim: Sim) {
+    const hz = sim.hazards;
+    const seen = new Set<number>();
+    for (const w of hz.whirlpools) {
+      seen.add(w.id);
+      let v = this.vortexViews.get(w.id);
+      if (!v) {
+        v = buildWhirlpool(w.radius);
+        this.scene.add(v);
+        this.vortexViews.set(w.id, v);
+      }
+      v.position.set(w.x, 1.5, w.z);
+      v.rotation.y = -sim.time * 1.6;
+      // It fades in and out at either end of its life.
+      v.scale.setScalar(Math.min(1, w.life / 4, (45 - w.life) / 4 + 0.05));
+      if (Math.random() < 0.5) puff(this.smoke, this.glow, "spray", w.x + (Math.random() - 0.5) * w.radius, 2, w.z + (Math.random() - 0.5) * w.radius);
+    }
+    for (const s of hz.spouts) {
+      seen.add(s.id);
+      let v = this.vortexViews.get(s.id);
+      if (!v) {
+        v = buildWaterspout();
+        this.scene.add(v);
+        this.vortexViews.set(s.id, v);
+      }
+      v.position.set(s.x, 0, s.z);
+      v.rotation.y = sim.time * 3;
+      v.scale.setScalar(Math.min(1, s.life / 4, (50 - s.life) / 4 + 0.05));
+      for (let i = 0; i < 2; i++) puff(this.smoke, this.glow, "spray", s.x + (Math.random() - 0.5) * 60, 3, s.z + (Math.random() - 0.5) * 60);
+    }
+    for (const [id, v] of this.vortexViews) {
+      if (seen.has(id)) continue;
+      this.scene.remove(v);
+      this.vortexViews.delete(id);
     }
   }
 
@@ -1040,6 +1135,7 @@ export class SeaRenderer {
       glow.scale.setScalar(1 + 0.25 * Math.sin(sim.time * 5));
       siren.rotation.y = Math.atan2(c.x - s.x, c.z - s.z);
     }
+    this.syncVortices(sim);
     const m = sim.hazards.monster;
     if (!this.monsterView) {
       this.monsterView = buildSerpent();

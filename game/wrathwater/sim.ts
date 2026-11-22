@@ -53,6 +53,7 @@ import {
   clampToWorld,
   edgeDistance,
   groundHeight,
+  inReach,
   inStormwall,
   islandAt,
   type BuildingKind,
@@ -195,6 +196,7 @@ export type SimEvent =
   | { k: "sirenSilenced"; x: number; z: number }
   | { k: "lured" }
   | { k: "rumble" }
+  | { k: "vortex"; what: "whirlpool" | "waterspout"; x: number; z: number }
   | { k: "eruption"; x: number; z: number }
   | { k: "monster"; what: "surface" | "lash" | "slain"; x: number; z: number }
   | { k: "bossAppears" }
@@ -984,7 +986,7 @@ export class Sim {
     if (s.faction === "merchant") {
       if (playerAfloat && (s.ai.angered || this.stars >= 2) && dPlayer < 1200) mode = "flee";
     } else if (s.faction === "pirate") {
-      if (playerAfloat && !playerSafe && (dPlayer < 950 || s.ai.angered)) mode = "engage";
+      if (playerAfloat && !playerSafe && (dPlayer < (s.cls.id === "raider" ? 1600 : 950) || s.ai.angered)) mode = "engage";
     } else if (s.faction === "marine") {
       const hostile = s.ai.hunter ? this.stars > 0 : this.heat > 0 || s.ai.angered;
       if (playerAfloat && !playerSafe && hostile && (s.ai.hunter || dPlayer < MARINE_SIGHT * this.hazards.sightScale)) mode = "engage";
@@ -1680,6 +1682,17 @@ export class Sim {
     const rank = rankFor(this.save.bounty).index;
     const pos = this.offscreenPoint(1800, 2600);
     if (!pos) return;
+    if (inReach(p.x)) {
+      // Out in the Tempest Reach, Mawgrave's raiders hunt in packs (and the odd lost merchant).
+      const raiders = this.ships.filter((s) => s.cls.id === "raider" && s.sinking < 0 && Math.hypot(s.x - p.x, s.z - p.z) < 3200).length;
+      if (raiders < 3 + Math.min(2, Math.floor(rank / 2))) {
+        for (let i = 0; i < 2; i++) {
+          const r = this.spawnNpc("raider", pos.x + i * 220, pos.z + i * 140);
+          r.heading = Math.atan2(p.z - r.z, p.x - r.x);
+        }
+      } else if (near("merchant") < 1) this.spawnNpc("treasure_galleon", pos.x, pos.z);
+      return;
+    }
     if (near("merchant") < 5) this.spawnNpc(Math.random() < 0.1 ? "treasure_galleon" : "merchant_cog", pos.x, pos.z);
     else if (near("pirate") < 1 + Math.min(2, Math.floor(rank / 2))) this.spawnNpc("pirate_brig", pos.x, pos.z);
     else if (near("marine") < 1 + Math.floor(rank / 2)) {

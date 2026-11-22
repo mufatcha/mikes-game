@@ -28,6 +28,7 @@ import type { PanelRow } from "./panel";
 import { giverName, makeQuest, type Quest } from "./quests";
 import { HOME_BUILDINGS, HOME_ISLAND, HOME_PRICE, type HomeBuildingId } from "./home";
 import { loadSettings, onSettings, type KeyAction, type WwSettings } from "./settings";
+import type { MusicMood } from "./audio";
 import { SeaAudio } from "./audio";
 import {
   FRUITS,
@@ -75,12 +76,39 @@ import {
   WORLD_MIN_X,
   doorAxis,
   edgeDistance,
+  inReach,
   inStormwall,
   type IslandKind,
   type ServiceKind,
 } from "./world";
 
 const STEP = 1 / 60;
+/**
+ * Quartermaster Bess, your old first mate and the only other survivor when
+ * Cinder Mawgrave burned your ship, talks you through the tutorial.
+ */
+const BESS_LINES = [
+  "She's no beauty, but she floats. Let's get some wind in her.",
+  "Easy on the wheel, now. Feel how she turns.",
+  "Mawgrave won't wait for us to be ready. Let's hear those guns.",
+  "Good. Back to the dock with you: there's work in town.",
+  "Stretch your legs, and keep that sword arm loose. There are bandits on every island.",
+  "The Shipwright can make this tub into something. Go on in.",
+  "Keep your kit in order. Skills, items, food: it's all in your pack.",
+  "Old Marla by the tavern always has work. Gold buys crew, and crew buys revenge.",
+  "That's all I can teach you here. Grow your name, get us a Brigantine, and we cross the Stormwall. Mawgrave's waiting.",
+];
+
+/** Story moments later on: what Bess says, and when. */
+const STORY_BEATS: { id: string; when: (e: WrathwaterEngine) => boolean; line: string }[] = [
+  { id: "firstSink", when: (e) => e.sim.save.sunk >= 1, line: "First blood. Mawgrave's men will hear of it." },
+  { id: "level5", when: (e) => levelFromXp(e.sim.save.xp).level >= 5, line: "You fight like your old self again, Captain." },
+  { id: "brigantine", when: (e) => e.sim.save.shipTier >= 2, line: "A Brigantine! She'll ride out the Stormwall. Mawgrave and our crew are out east, past it." },
+  { id: "reach", when: (e) => e.sim.save.reachSeen, line: "The Tempest Reach. Keep the guns loaded: nothing out here is friendly, and the sea least of all." },
+  { id: "raiders", when: (e) => e.sim.ships.some((s) => s.cls.id === "raider" && s.sinking >= 0 && s.hitByPlayer), line: "One of his raiders, sunk! We're getting close. The smoke on the horizon: that's Mount Cindermaw." },
+  { id: "crown", when: (e) => e.sim.save.bossDefeated, line: "It's over. He's gone, and the crew are free. ...Well, Captain? The sea's still out there." },
+];
+
 /** Steps in the tutorial, counting the "that's the basics" card at the end. */
 const TUTORIAL_STEPS = 9;
 const MOUSE_SENSITIVITY = 0.0026;
@@ -170,7 +198,7 @@ export interface HudState {
   /** Frames a second, when the counter is switched on in Settings. */
   fps: number | null;
   /** The tutorial step to show (null once it's done or skipped). */
-  tutorial: { step: number; total: number; text: string } | null;
+  tutorial: { step: number; total: number; text: string; line: string } | null;
   /** Your ship's size and how well she's manned (people aboard counts you). */
   ship: { name: string; tier: number; people: number; min: number; full: number; short: boolean };
   aimSide: Side | null;
@@ -297,6 +325,21 @@ export class WrathwaterEngine {
   private settings: WwSettings = loadSettings();
   private unsubSettings: (() => void) | null = null;
   private fps = 60;
+  private moodTimer = 0;
+
+  /** Boss, battle, the Reach, ashore, night or calm sailing. */
+  private pickMood(): MusicMood {
+    const sim = this.sim;
+    const p = sim.player;
+    if (sim.boss && Math.hypot(sim.boss.x - p.x, sim.boss.z - p.z) < 2500) return "boss";
+    const fighting =
+      sim.ships.some((s) => s !== p && !s.escort && s.sinking < 0 && (s.ai.angered || s.ai.hunter || s.cls.id === "raider") && Math.hypot(s.x - p.x, s.z - p.z) < 1100) ||
+      (sim.mode === "foot" && sim.shore.walkers.some((w) => w.dead < 0 && w.engaged !== undefined && sim.time - w.engaged < 4));
+    if (fighting) return "battle";
+    if (inReach(p.x)) return "reach";
+    if (sim.mode === "foot") return "ashore";
+    return this.renderer.night > 0.5 ? "night" : "calm";
+  }
   /** What this game last saved, so a save written by another tab can be spotted. */
   private lastWritten: string | null = (() => {
     try {
@@ -345,6 +388,7 @@ export class WrathwaterEngine {
     this.settings = s;
     this.renderer.applySettings(s);
     this.audio.setVolumes(s.volume, s.sfx, s.ambience);
+    this.audio.setMusicVolume(s.music);
   }
 
   /** Is this key bound to that action? */
@@ -569,6 +613,12 @@ export class WrathwaterEngine {
       default:
         return "That's the basics! Board your ship and sail out: find treasure, level up, and make your name on the sea. Good luck, Captain.";
     }
+  }
+
+  /** The opening of the story has been read. */
+  markIntroSeen() {
+    this.sim.save.introSeen = true;
+    this.save();
   }
 
   skipTutorial() {
@@ -1271,6 +1321,19 @@ export class WrathwaterEngine {
       this.hudTimer = 0;
       this.pushHud();
     }
+    // Once a second, pick the music for what's going on.
+    this.moodTimer += dt;
+    if (this.moodTimer > 1) {
+      this.moodTimer = 0;
+      this.audio.setMood(this.pickMood());
+      const done = this.sim.save.storyBeats;
+      for (const b of STORY_BEATS) {
+        if (done.includes(b.id) || !b.when(this)) continue;
+        done.push(b.id);
+        this.notice(`Bess: "${b.line}"`, "info");
+        break;
+      }
+    }
     this.saveTimer += dt;
     if (this.saveTimer > 10) {
       this.saveTimer = 0;
@@ -1951,8 +2014,23 @@ export class WrathwaterEngine {
         break;
       case "weather":
         this.notice(
-          { storm: "A storm is rolling in: rough seas and lightning. Marines can't see as far.", rain: "It's starting to rain.", fog: "Fog is closing in. Marines can't see as far either.", clear: "" }[e.kind],
-          e.kind === "storm" ? "danger" : "info",
+          {
+            hurricane: "HURRICANE! The wind will throw your ship about, lightning strikes everywhere, and anything smaller than a Frigate takes a beating. Find shelter or ride it out.",
+            storm: "A storm is rolling in: rough seas and lightning. Marines can't see as far.",
+            rain: "It's starting to rain.",
+            fog: "Fog is closing in. Marines can't see as far either.",
+            clear: "",
+          }[e.kind],
+          e.kind === "storm" || e.kind === "hurricane" ? "danger" : "info",
+        );
+        break;
+      case "vortex":
+        this.audio.thunder(0.5);
+        this.notice(
+          e.what === "whirlpool"
+            ? "A whirlpool is opening up ahead! Steer clear: it drags ships in, and its eye tears the hull apart."
+            : "A waterspout is twisting across the sea toward you! Don't let it catch your ship.",
+          "danger",
         );
         break;
       case "lightning":
@@ -2281,7 +2359,12 @@ export class WrathwaterEngine {
         ...(sim.tailwind ? [{ text: "Tailwind", tone: "good" as const }] : []),
         ...(sim.hidden ? [{ text: "Hidden", tone: "good" as const }] : []),
         ...(sim.hazards.weather !== "clear" && sim.hazards.weatherAmount > 0.3
-          ? [{ text: { storm: "Storm", rain: "Rain", fog: "Fog", clear: "" }[sim.hazards.weather], tone: (sim.hazards.weather === "storm" ? "bad" : "good") as "bad" | "good" }]
+          ? [
+              {
+                text: { hurricane: "Hurricane", storm: "Storm", rain: "Rain", fog: "Fog", clear: "" }[sim.hazards.weather],
+                tone: (sim.hazards.weather === "storm" || sim.hazards.weather === "hurricane" ? "bad" : "good") as "bad" | "good",
+              },
+            ]
           : []),
       ],
       items: { ...sim.save.items },
@@ -2294,7 +2377,10 @@ export class WrathwaterEngine {
           }
         : null,
       fps: this.settings.showFps ? Math.round(this.fps) : null,
-      tutorial: sim.save.tutorial >= 0 ? { step: sim.save.tutorial, total: TUTORIAL_STEPS, text: this.tutorialText(sim.save.tutorial) } : null,
+      tutorial:
+        sim.save.tutorial >= 0
+          ? { step: sim.save.tutorial, total: TUTORIAL_STEPS, text: this.tutorialText(sim.save.tutorial), line: BESS_LINES[Math.min(sim.save.tutorial, BESS_LINES.length - 1)] }
+          : null,
       ship: (() => {
         const t = shipTier(sim.save.shipTier);
         const m = manning(t.tier, flagshipCrew(t.tier, sim.save.crew));

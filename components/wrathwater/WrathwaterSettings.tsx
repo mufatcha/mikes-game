@@ -182,6 +182,7 @@ export default function WrathwaterSettings({ onClose }: { onClose: () => void })
           <div className="mt-4">
             {slider("Everything", s.volume, 0, 1, 0.05, (v) => `${Math.round(v * 100)}%`, (v) => update({ volume: v }))}
             {slider("Effects", s.sfx, 0, 1, 0.05, (v) => `${Math.round(v * 100)}%`, (v) => update({ sfx: v }))}
+            {slider("Music", s.music, 0, 1, 0.05, (v) => `${Math.round(v * 100)}%`, (v) => update({ music: v }))}
             {slider("Sea and wind", s.ambience, 0, 1, 0.05, (v) => `${Math.round(v * 100)}%`, (v) => update({ ambience: v }))}
           </div>
         )}

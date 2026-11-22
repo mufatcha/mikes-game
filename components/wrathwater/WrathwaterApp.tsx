@@ -65,7 +65,7 @@ function useStorageWorks() {
 }
 
 type Screen = "menu" | "naming" | "playing";
-type Overlay = "none" | "replaced" | "pause" | "shop" | "market" | "tavern" | "sunk" | "defeated" | "king" | "help" | "inventory" | "fruit" | "cheats" | "truename" | "general" | "quest" | "map" | "victory" | "home" | "settings";
+type Overlay = "none" | "replaced" | "pause" | "shop" | "market" | "tavern" | "sunk" | "defeated" | "king" | "help" | "inventory" | "fruit" | "cheats" | "truename" | "general" | "quest" | "map" | "victory" | "home" | "settings" | "intro";
 
 const SAVE_KEY = "ww.save.v1";
 
@@ -406,7 +406,9 @@ function Voyage({ save, onQuit }: { save: SaveData; onQuit: () => void }) {
   const [engine, setEngine] = useState<WrathwaterEngine | null>(null);
   const [hud, setHud] = useState<HudState | null>(null);
   const [notices, setNotices] = useState<Notice[]>([]);
-  const [overlay, setOverlay] = useState<Overlay>("none");
+  // A new captain hears how it all began.
+  const [overlay, setOverlay] = useState<Overlay>(() => (save.introSeen ? "none" : "intro"));
+  const [introPage, setIntroPage] = useState(0);
   const [foundFruit, setFoundFruit] = useState<FruitId | null>(null);
   const [offer, setOffer] = useState<Quest | null>(null);
   const [hurt, setHurt] = useState(false);
@@ -595,6 +597,26 @@ function Voyage({ save, onQuit }: { save: SaveData; onQuit: () => void }) {
         </Modal>
       )}
       {overlay === "inventory" && engine && <Inventory engine={engine} onClose={resume} />}
+      {overlay === "intro" && (
+        <Modal>
+          <p className="text-center text-xs font-semibold uppercase tracking-[0.4em] text-amber-300">
+            {["Three nights ago", "Blackwater Cove", "Your voyage"][introPage]}
+          </p>
+          <p className="mt-3 text-center font-serif text-lg leading-relaxed text-zinc-200">{introText(save, introPage)}</p>
+          <PanelButton
+            primary
+            onClick={() => {
+              if (introPage < 2) setIntroPage(introPage + 1);
+              else {
+                engine?.markIntroSeen();
+                resume();
+              }
+            }}
+          >
+            {introPage < 2 ? "Go on" : "Set sail"}
+          </PanelButton>
+        </Modal>
+      )}
       {overlay === "settings" && <WrathwaterSettings onClose={() => setOverlay("pause")} />}
       {overlay === "cheats" && engine && <CheatMenu engine={engine} onClose={resume} />}
       {overlay === "shop" && engine && <Shipwright engine={engine} onClose={resume} />}
@@ -738,6 +760,9 @@ function Hud({ hud, touch, onSkipTutorial }: { hud: HudState; touch: boolean; on
               Skip tutorial
             </button>
           </div>
+          <p className="mt-1 text-sm italic text-amber-100">
+            <span className="not-italic font-semibold text-amber-300">Quartermaster Bess: </span>&ldquo;{hud.tutorial.line}&rdquo;
+          </p>
           <p className="mt-1 text-sm font-semibold text-white">{hud.tutorial.text}</p>
           <div className="mt-2 h-1 w-full rounded-full bg-white/10">
             <div className="h-1 rounded-full bg-amber-400" style={{ width: `${(Math.min(hud.tutorial.step, hud.tutorial.total) / hud.tutorial.total) * 100}%` }} />
@@ -1670,6 +1695,16 @@ function Shipwright({ engine, onClose }: { engine: WrathwaterEngine; onClose: ()
       </PanelButton>
     </Modal>
   );
+}
+
+/** The opening of the story, page by page (a Marine's is a little different). */
+function introText(save: SaveData, page: number) {
+  const marine = save.side === "marine";
+  return [
+    `Three nights ago, the Cinderwake came out of the smoke. Captain Cinder Mawgrave burned your ${marine ? "Marine cutter" : "ship"} to the waterline, and dragged your crew away in chains toward the Tempest Reach, beyond the Stormwall.`,
+    `You washed up at Blackwater Cove with a dull sword and the clothes on your back. Quartermaster Bess, the only other survivor, has found you a battered old sloop. "It floats," she says. "That's a start."`,
+    `Build a crew. Build a ship strong enough to ride out the Stormwall. Then find Mawgrave, ${save.captain}, and take back everything he took.`,
+  ][page];
 }
 
 /** Your island: build, collect what it's made, and keep gold in the vault. */

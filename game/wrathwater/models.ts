@@ -405,11 +405,11 @@ export function buildShip(ship: Ship): ShipVisual {
   rigGeo.setAttribute("position", new THREE.Float32BufferAttribute(rigging, 3));
   group.add(new THREE.LineSegments(rigGeo, ropeMat));
 
-  // The Cinderwake sails under crimson canvas.
-  if (ship.boss) {
+  // The Cinderwake sails under crimson canvas; his raiders under blood-red.
+  if (ship.boss || cls.id === "raider") {
     for (const s of sails) {
       const m = (s.material as THREE.MeshStandardMaterial).clone();
-      m.color.set("#dc2626");
+      m.color.set(ship.boss ? "#dc2626" : "#991b1b");
       s.material = m;
     }
   }

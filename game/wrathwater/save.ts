@@ -79,6 +79,10 @@ export interface SaveData {
   bossDefeated: boolean;
   /** Your own island. */
   home: HomeState;
+  /** You've read the opening of the story. */
+  introSeen: boolean;
+  /** Story moments you've already had (so each happens once). */
+  storyBeats: string[];
 }
 
 export const SAVE_KEY = "ww.save.v1";
@@ -125,6 +129,8 @@ export function newSave(captain: string): SaveData {
     reachSeen: false,
     bossDefeated: false,
     home: newHome(),
+    introSeen: false,
+    storyBeats: [],
   };
 }
 
@@ -180,6 +186,9 @@ export function loadSave(): SaveData | null {
       reachSeen: !!s.reachSeen,
       bossDefeated: !!s.bossDefeated,
       home: cleanHome(s.home),
+      // Captains from before the story began have already set sail.
+      introSeen: s.introSeen ?? true,
+      storyBeats: Array.isArray(s.storyBeats) ? s.storyBeats.filter((x): x is string => typeof x === "string") : [],
     };
   } catch {
     return null;

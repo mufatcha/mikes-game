@@ -11,6 +11,7 @@ export type ShipClassId =
   | "marine_frigate"
   | "marine_warship"
   | "marine_flagship"
+  | "raider"
   | "boss";
 
 export interface ShipClass {
@@ -76,6 +77,12 @@ export const SHIP_CLASSES: Record<ShipClassId, ShipClass> = {
     id: "marine_flagship", name: "Admiral's Flagship", faction: "marine",
     hull: 1500, speed: 70, turn: 0.42, cannonsPerSide: 8, damage: 17, reload: 2.9, range: 600,
     length: 217, beam: 69, masts: 3, bounty: 650_000_000, gold: [1300, 2100],
+  },
+  // Mawgrave's raiders: heavy pirate ships that hunt in packs in the Tempest Reach.
+  raider: {
+    id: "raider", name: "Reach Raider", faction: "pirate",
+    hull: 560, speed: 80, turn: 0.6, cannonsPerSide: 5, damage: 17, reload: 3.3, range: 580,
+    length: 150, beam: 46, masts: 2, bounty: 30_000_000, gold: [400, 800],
   },
   // The end of the voyage: Captain Cinder Mawgrave's burning flagship, out by Mount Cindermaw.
   boss: {

@@ -100,6 +100,7 @@ export interface WwSettings {
   volume: number;
   sfx: number;
   ambience: number;
+  music: number;
   keys: Record<KeyAction, string[]>;
 }
 
@@ -130,6 +131,7 @@ export function defaultSettings(): WwSettings {
     volume: 1,
     sfx: 1,
     ambience: 1,
+    music: 0.6,
     keys: structuredClone(DEFAULT_KEYS),
   };
 }
@@ -165,6 +167,7 @@ export function loadSettings(): WwSettings {
       volume: clamp(s.volume, 0, 1, d.volume),
       sfx: clamp(s.sfx, 0, 1, d.sfx),
       ambience: clamp(s.ambience, 0, 1, d.ambience),
+      music: clamp(s.music, 0, 1, d.music),
       keys,
     };
   } catch {
