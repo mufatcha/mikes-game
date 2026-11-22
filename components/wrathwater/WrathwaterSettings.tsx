@@ -25,6 +25,16 @@ export default function WrathwaterSettings({ onClose }: { onClose: () => void })
   const [s, setS] = useState<WwSettings>(() => loadSettings());
   const [tab, setTab] = useState<Tab>("graphics");
   const [listening, setListening] = useState<{ action: KeyAction; slot: number } | null>(null);
+  const [full, setFull] = useState(() => typeof document !== "undefined" && !!document.fullscreenElement);
+  useEffect(() => {
+    const on = () => setFull(!!document.fullscreenElement);
+    document.addEventListener("fullscreenchange", on);
+    return () => document.removeEventListener("fullscreenchange", on);
+  }, []);
+  const setFullScreen = (v: boolean) => {
+    if (v) document.documentElement.requestFullscreen?.().catch(() => {});
+    else if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  };
 
   const update = (patch: Partial<WwSettings>) => {
     const next = { ...s, ...patch };
@@ -129,6 +139,7 @@ export default function WrathwaterSettings({ onClose }: { onClose: () => void })
               {toggle("Sun shadows", s.shadows, (v) => update({ shadows: v }), "Ships, people, buildings and trees cast shadows. Costs speed.")}
               {toggle("Bloom glow", s.bloom, (v) => update({ bloom: v }), "Lamps, fire and lightning glow.")}
               {toggle("Frame counter", s.showFps, (v) => update({ showFps: v }))}
+              {toggle("Full screen", full, setFullScreen, "F11 works too. Esc leaves it.")}
             </div>
           </div>
         )}
@@ -153,6 +164,10 @@ export default function WrathwaterSettings({ onClose }: { onClose: () => void })
                     {a.label}
                     <span className="ml-1 text-[10px] uppercase text-zinc-600">{a.where === "both" ? "" : a.where === "foot" ? "ashore" : "at sea"}</span>
                   </span>
+                  {(() => {
+                    const other = s.keys[a.id].map((c) => clash(a.id, c)).find(Boolean);
+                    return other ? <span className="text-[10px] text-red-300">same key as {other}</span> : null;
+                  })()}
                   {[0, 1].map((slot) => {
                     const code = s.keys[a.id][slot];
                     const waiting = listening?.action === a.id && listening.slot === slot;
