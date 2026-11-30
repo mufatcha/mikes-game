@@ -1070,6 +1070,14 @@ export class Shore {
     }
   }
 
+  /** Hail ashore: it hurts out in the open (not indoors). */
+  weatherHurt(amount: number) {
+    const h = this.hero;
+    if (!h || h.dead >= 0 || this.inside || this.sim.god) return;
+    h.hp -= amount;
+    if (h.hp <= 0) this.hurtHero(h, 0.01, null);
+  }
+
   /** A friend's attack landed on your pirate. */
   takeHit(from: string, amount: number) {
     const h = this.hero;

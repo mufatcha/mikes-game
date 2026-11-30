@@ -1,17 +1,20 @@
 /**
  * The dangers of the open sea, worst out in the Tempest Reach:
- *  - weather: clear, rain, fog and storms (rougher waves, lightning strikes),
- *    which change every few minutes and turn foul more often in the Reach;
+ *  - weather: clear, rain, fog, storms and hurricanes, which change every few
+ *    minutes at home; in the Reach it turns every 20 seconds to a minute, is
+ *    almost never calm, and adds hail, squalls and rogue waves;
  *  - sirens on rocks in the Reach: their song drags your ship toward them and
  *    lures your crew overboard until you blast them;
- *  - the Gnashjaw, a sea serpent that hunts ships in the Reach, surfacing to
- *    lash out and diving again;
+ *  - sea monsters, easy to deadly (the tougher, the bigger the reward): Reef
+ *    Snappers and Tidewyrms at home, the Gnashjaw and the Abyssal Leviathan in
+ *    the Reach. They hunt ships, surfacing to lash out and diving again;
  *  - Mount Cindermaw, the volcano, which erupts and rains fire around itself.
  */
 import type { Sim, Ball } from "./sim";
-import { VOLCANO, hillProfile, inReach, islandAt, waveState, REACH_X, REACH_EAST, WORLD_HALF, STORMWALL } from "./world";
+import { HAVEN, HAVEN_SAFE_RADIUS, VOLCANO, hillProfile, inReach, islandAt, waveState, REACH_X, REACH_EAST, WORLD_HALF, STORMWALL } from "./world";
 
-export type WeatherKind = "clear" | "rain" | "fog" | "storm" | "hurricane";
+/** Hail and squalls only blow up out in the Tempest Reach. */
+export type WeatherKind = "clear" | "rain" | "fog" | "storm" | "hurricane" | "hail" | "squall";
 
 /** A whirlpool: drags ships in and spins them; the middle tears at the hull. */
 export interface Whirlpool {
@@ -43,7 +46,30 @@ export interface Siren {
   singing: boolean;
 }
 
+export type MonsterTier = "easy" | "medium" | "hard" | "deadly";
+export type MonsterKindId = "snapper" | "wyrm" | "gnashjaw" | "leviathan";
+
+/** Each kind of sea monster: the tougher it is, the more it pays. */
+export const MONSTER_KINDS: Record<
+  MonsterKindId,
+  { name: string; tier: MonsterTier; hp: number; lash: number; speed: number; sight: number; size: number; color: string; bounty: number; gold: number; xp: number; respawn: number; reach: boolean }
+> = {
+  snapper: { name: "Reef Snapper", tier: "easy", hp: 500, lash: 16, speed: 85, sight: 1300, size: 0.5, color: "#3f7d5a", bounty: 5_000_000, gold: 300, xp: 120, respawn: 300, reach: false },
+  wyrm: { name: "Tidewyrm", tier: "medium", hp: 1300, lash: 36, speed: 105, sight: 1900, size: 0.75, color: "#2a5d73", bounty: 40_000_000, gold: 1_200, xp: 320, respawn: 600, reach: false },
+  gnashjaw: { name: "The Gnashjaw", tier: "hard", hp: 2600, lash: 70, speed: 130, sight: 2600, size: 1, color: "#1f3b2d", bounty: 400_000_000, gold: 5_000, xp: 800, respawn: 900, reach: true },
+  leviathan: { name: "The Abyssal Leviathan", tier: "deadly", hp: 7000, lash: 140, speed: 150, sight: 3400, size: 1.7, color: "#4a1238", bounty: 1_200_000_000, gold: 20_000, xp: 2_000, respawn: 1500, reach: true },
+};
+
+export const TIER_INFO: Record<MonsterTier, { label: string; color: string }> = {
+  easy: { label: "Easy", color: "#4ade80" },
+  medium: { label: "Medium", color: "#facc15" },
+  hard: { label: "Hard", color: "#fb923c" },
+  deadly: { label: "Deadly", color: "#ef4444" },
+};
+
 export interface Monster {
+  id: number;
+  kind: MonsterKindId;
   x: number;
   z: number;
   heading: number;
@@ -60,10 +86,37 @@ export interface Monster {
 const SIREN_HP = 260;
 const SIREN_SONG = 750;
 const SIREN_LURE = 450;
-const MONSTER_HP = 2600;
-const MONSTER_SIGHT = 2600;
 const MONSTER_REACH = 240;
 const ERUPT_RANGE = 3600;
+
+/** Open water a monster of this kind can roam: the home sea or the Reach, away from islands and the haven. */
+function monsterSpot(kind: MonsterKindId, r: () => number) {
+  const k = MONSTER_KINDS[kind];
+  for (let i = 0; i < 400; i++) {
+    // The Leviathan keeps to the deep, far end of the Reach.
+    const x = k.reach
+      ? kind === "leviathan"
+        ? REACH_EAST - 1500 - r() * 5000
+        : REACH_X + STORMWALL + 1200 + r() * (REACH_EAST - REACH_X - STORMWALL - 2400)
+      : (r() * 2 - 1) * (WORLD_HALF - 1500);
+    const z = (r() * 2 - 1) * (WORLD_HALF - 1500);
+    if (islandAt(x, z, 500)) continue;
+    if (!k.reach && Math.hypot(x - HAVEN.x, z - HAVEN.z) < HAVEN_SAFE_RADIUS + 2500) continue;
+    return { x, z };
+  }
+  return { x: k.reach ? REACH_X + 6000 : 6000, z: 3000 };
+}
+
+/** Every sea monster: three Reef Snappers and two Tidewyrms at home; the Gnashjaw and the Leviathan out in the Reach. */
+function placeMonsters(): Monster[] {
+  const r = rng(4242);
+  const kinds: MonsterKindId[] = ["snapper", "snapper", "snapper", "wyrm", "wyrm", "gnashjaw", "leviathan"];
+  return kinds.map((kind, id) => {
+    const at = monsterSpot(kind, r);
+    const hp = MONSTER_KINDS[kind].hp;
+    return { id, kind, x: at.x, z: at.z, heading: r() * Math.PI * 2, hp, maxHp: hp, state: "hunt", timer: 0, rise: 0, respawnAt: 0 };
+  });
+}
 
 function rng(seed: number) {
   let s = seed >>> 0;
@@ -101,7 +154,14 @@ export class Hazards {
   /** Which way a hurricane's wind blows (it slowly turns). */
   windDir = Math.random() * Math.PI * 2;
   private nextLure = 0;
-  monster: Monster = { x: REACH_X + 6000, z: 3000, heading: 0, hp: MONSTER_HP, maxHp: MONSTER_HP, state: "hunt", timer: 0, rise: 0, respawnAt: 0 };
+  /** Every sea monster, from Reef Snappers at home to the Leviathan in the deep Reach. */
+  monsters = placeMonsters();
+  /** A squall's gust shoving your ship: until this time, this way, spinning you this fast. */
+  private gustUntil = 0;
+  private gustDir = 0;
+  private gustSpin = 0;
+  private nextGust = 0;
+  private nextRogue = 30;
   private nextErupt = 20;
   private warned = false;
 
@@ -111,7 +171,7 @@ export class Hazards {
     this.updateWeather(dt);
     this.updateVortices(dt);
     this.updateSirens(dt);
-    this.updateMonster(dt);
+    for (const m of this.monsters) this.updateMonster(m, dt);
     this.updateVolcano();
   }
 
@@ -120,43 +180,94 @@ export class Hazards {
   private updateWeather(dt: number) {
     const sim = this.sim;
     const t = sim.time;
+    const p = sim.player;
+    const me = sim.mode === "foot" && sim.shore.hero ? sim.shore.hero : p;
+    const reach = inReach(me.x);
+    // Sailing home out of the Reach: its hail and squalls don't follow you.
+    if (!reach && (this.weather === "hail" || this.weather === "squall")) this.weatherUntil = 0;
     if (t > this.weatherUntil) {
-      const reach = inReach(sim.player.x);
       const roll = Math.random();
-      // The Reach is foul far more often.
-      const odds = reach ? { hurricane: 0.14, storm: 0.3, rain: 0.2, fog: 0.14 } : { hurricane: 0.02, storm: 0.08, rain: 0.2, fog: 0.12 };
-      let acc = odds.hurricane;
-      this.weather = roll < acc ? "hurricane" : roll < (acc += odds.storm) ? "storm" : roll < (acc += odds.rain) ? "rain" : roll < (acc += odds.fog) ? "fog" : "clear";
-      this.weatherUntil = t + 90 + Math.random() * 120;
-      if (this.weather !== "clear") sim.events.push({ k: "weather", kind: this.weather });
+      // The Reach is almost never calm, and its weather turns on a coin: a new sky every 20 seconds to a minute.
+      const odds: [WeatherKind, number][] = reach
+        ? [["hurricane", 0.2], ["storm", 0.2], ["hail", 0.16], ["squall", 0.16], ["fog", 0.1], ["rain", 0.1], ["clear", 0.08]]
+        : [["hurricane", 0.02], ["storm", 0.08], ["rain", 0.2], ["fog", 0.12], ["clear", 0.58]];
+      let acc = 0;
+      const was = this.weather;
+      this.weather = odds.find(([, o]) => roll < (acc += o))?.[0] ?? "clear";
+      this.weatherUntil = t + (reach ? 20 + Math.random() * 40 : 90 + Math.random() * 120);
+      // In the Reach it hits all at once.
+      if (reach && this.weather !== "clear") this.weatherAmount = Math.max(this.weatherAmount, 0.6);
+      if (this.weather !== "clear" && this.weather !== was) sim.events.push({ k: "weather", kind: this.weather });
     }
     const want = this.weather === "clear" ? 0 : 1;
-    this.weatherAmount += Math.sign(want - this.weatherAmount) * Math.min(Math.abs(want - this.weatherAmount), dt / 8);
+    this.weatherAmount += Math.sign(want - this.weatherAmount) * Math.min(Math.abs(want - this.weatherAmount), dt / (reach ? 3 : 8));
+    const a = this.weatherAmount;
     // Storms whip the sea up.
-    waveState.scale = 1 + (this.weather === "hurricane" ? 1.7 : this.weather === "storm" ? 0.9 : this.weather === "rain" ? 0.25 : 0) * this.weatherAmount;
-    // A hurricane's wind shoves your ship around, and pounds anything smaller than a Frigate.
-    if (this.weather === "hurricane" && this.weatherAmount > 0.2 && sim.mode === "ship" && sim.player.sinking < 0) {
-      const p = sim.player;
+    waveState.scale = 1 + ({ hurricane: 1.7, squall: 1.2, storm: 0.9, hail: 0.4, rain: 0.25, fog: 0, clear: 0 }[this.weather] + (reach && this.weather !== "clear" ? 0.4 : 0)) * a;
+    const afloat = sim.mode === "ship" && p.sinking < 0 && !sim.inHaven;
+    // A hurricane's wind shoves your ship around, and pounds anything smaller than a Frigate (in the Reach, everything).
+    if (this.weather === "hurricane" && a > 0.2 && afloat) {
       this.windDir += dt * 0.05;
-      p.x += Math.cos(this.windDir) * 34 * this.weatherAmount * dt;
-      p.z += Math.sin(this.windDir) * 34 * this.weatherAmount * dt;
-      if (sim.save.shipTier < 3) sim.strikeShip(p, 3 * this.weatherAmount * dt, true);
+      const push = reach ? 55 : 34;
+      p.x += Math.cos(this.windDir) * push * a * dt;
+      p.z += Math.sin(this.windDir) * push * a * dt;
+      if (sim.save.shipTier < 3) sim.strikeShip(p, (reach ? 5 : 3) * a * dt, true);
+      else if (reach) sim.strikeShip(p, 1.5 * a * dt, true);
+    }
+    // Hail: chunks of ice the size of fists hammer your deck (and you, ashore, unless you get indoors).
+    if (this.weather === "hail" && a > 0.2) {
+      if (afloat) sim.strikeShip(p, 3.5 * a * dt, true);
+      else if (sim.mode === "foot") sim.shore.weatherHurt(2 * a * dt);
+    }
+    // A squall: sudden violent gusts from nowhere that slam the ship sideways and spin her round.
+    if (this.weather === "squall" && a > 0.3 && afloat) {
+      if (t > this.nextGust) {
+        this.nextGust = t + 3 + Math.random() * 4;
+        this.gustUntil = t + 1.2;
+        this.gustDir = Math.random() * Math.PI * 2;
+        this.gustSpin = (Math.random() - 0.5) * 1.6;
+        sim.events.push({ k: "gust" });
+      }
+      if (t < this.gustUntil) {
+        p.x += Math.cos(this.gustDir) * 150 * a * dt;
+        p.z += Math.sin(this.gustDir) * 150 * a * dt;
+        p.heading += this.gustSpin * dt;
+        p.speed *= 1 - 0.6 * dt;
+        if (sim.save.shipTier < 2) sim.strikeShip(p, 4 * dt, true);
+      }
+    }
+    // Rogue waves: a wall of water out of the dark, in any foul Reach weather.
+    if (reach && afloat && this.weather !== "clear" && this.weather !== "fog" && a > 0.5 && t > this.nextRogue) {
+      this.nextRogue = t + 25 + Math.random() * 25;
+      const big = sim.save.shipTier >= 4;
+      sim.strikeShip(p, big ? 30 : 55);
+      const side = p.heading + (Math.random() < 0.5 ? 1 : -1) * Math.PI / 2;
+      p.x += Math.cos(side) * 60;
+      p.z += Math.sin(side) * 60;
+      p.heading += (Math.random() - 0.5) * 0.8;
+      // It can wash a sailor overboard.
+      const lost = Math.random() < 0.35 && sim.save.crew > 0;
+      if (lost) {
+        sim.save.crew--;
+        sim.refreshPlayerStats();
+      }
+      sim.events.push({ k: "rogueWave", x: p.x, z: p.z, lost });
     }
     // Lightning, now and then, sometimes right on a ship.
-    const wild = this.weather === "hurricane";
-    if ((this.weather === "storm" || wild) && this.weatherAmount > 0.6 && t > this.nextStrike) {
-      this.nextStrike = t + (wild ? 2 + Math.random() * 3 : 5 + Math.random() * 8);
-      const p = sim.player;
-      const a = Math.random() * Math.PI * 2;
+    const wild = this.weather === "hurricane" || (reach && (this.weather === "squall" || this.weather === "hail"));
+    if ((this.weather === "storm" || wild) && a > 0.6 && t > this.nextStrike) {
+      this.nextStrike = t + (wild ? 2 + Math.random() * 3 : reach ? 3 + Math.random() * 4 : 5 + Math.random() * 8);
+      const an = Math.random() * Math.PI * 2;
       const d = 150 + Math.random() * 900;
-      let x = p.x + Math.cos(a) * d;
-      let z = p.z + Math.sin(a) * d;
-      // One strike in five finds a mast.
-      const ship = Math.random() < (wild ? 0.35 : 0.2) ? sim.ships[Math.floor(Math.random() * sim.ships.length)] : null;
+      let x = p.x + Math.cos(an) * d;
+      let z = p.z + Math.sin(an) * d;
+      // In the Reach the lightning seems to hunt your mast.
+      const atYou = reach && afloat && Math.random() < 0.3;
+      const ship = atYou ? p : Math.random() < (wild ? 0.35 : 0.2) ? sim.ships[Math.floor(Math.random() * sim.ships.length)] : null;
       if (ship && ship.sinking < 0 && Math.hypot(ship.x - p.x, ship.z - p.z) < 1500) {
         x = ship.x;
         z = ship.z;
-        sim.strikeShip(ship, 45);
+        sim.strikeShip(ship, reach ? 60 : 45);
       }
       sim.events.push({ k: "lightning", x, z });
     }
@@ -164,8 +275,8 @@ export class Hazards {
 
   /** Fog and storms hide you from far-off Marines. */
   get sightScale() {
-    if (this.weather === "hurricane") return 1 - 0.6 * this.weatherAmount;
-    return this.weather === "fog" || this.weather === "storm" ? 1 - 0.45 * this.weatherAmount : 1;
+    if (this.weather === "hurricane" || this.weather === "squall") return 1 - 0.6 * this.weatherAmount;
+    return this.weather === "fog" || this.weather === "storm" || this.weather === "hail" ? 1 - 0.45 * this.weatherAmount : 1;
   }
 
   // ---------------------------------------------------------------- whirlpools and waterspouts
@@ -174,11 +285,11 @@ export class Hazards {
     const sim = this.sim;
     const p = sim.player;
     const t = sim.time;
-    const rough = (this.weather === "storm" || this.weather === "hurricane") && this.weatherAmount > 0.5;
+    const rough = (this.weather === "storm" || this.weather === "hurricane" || this.weather === "squall") && this.weatherAmount > 0.5;
     const reach = inReach(p.x);
     // They open up ahead of you in bad weather (and now and then anywhere in the Reach).
     if (t > this.nextVortex && sim.mode === "ship" && (rough || reach) && !sim.inHaven) {
-      this.nextVortex = t + (this.weather === "hurricane" ? 18 : reach ? 30 : 45) + Math.random() * 20;
+      this.nextVortex = t + (reach ? (rough ? 10 : 20) : this.weather === "hurricane" ? 18 : 45) + Math.random() * 20;
       const f = { x: Math.cos(p.heading), z: Math.sin(p.heading) };
       const ahead = 700 + Math.random() * 600;
       const side = (Math.random() - 0.5) * 900;
@@ -272,40 +383,60 @@ export class Hazards {
 
   // ---------------------------------------------------------------- the Gnashjaw
 
-  private updateMonster(dt: number) {
+  /** Can a monster of this kind swim here: its own sea (home or Reach), not under an island or into the haven. */
+  private monsterWater(kind: MonsterKindId, x: number, z: number) {
+    const k = MONSTER_KINDS[kind];
+    if (inReach(x) !== k.reach || Math.abs(z) > WORLD_HALF - 800) return false;
+    if (!k.reach && (x < -WORLD_HALF + 800 || x > REACH_X - STORMWALL - 400)) return false;
+    if (islandAt(x, z, 150)) return false;
+    return Math.hypot(x - HAVEN.x, z - HAVEN.z) > HAVEN_SAFE_RADIUS + 600;
+  }
+
+  private updateMonster(m: Monster, dt: number) {
     const sim = this.sim;
-    const m = this.monster;
+    const k = MONSTER_KINDS[m.kind];
     const p = sim.player;
     const t = sim.time;
     if (m.state === "dead") {
       m.rise = Math.max(0, m.rise - dt);
-      if (t > m.respawnAt) Object.assign(m, { state: "hunt", hp: MONSTER_HP, x: REACH_X + 6000 + Math.random() * 5000, z: (Math.random() * 2 - 1) * 8000 });
+      if (t > m.respawnAt) {
+        const at = monsterSpot(m.kind, Math.random);
+        Object.assign(m, { state: "hunt", hp: k.hp, x: at.x, z: at.z });
+      }
       return;
     }
     const d = Math.hypot(p.x - m.x, p.z - m.z);
-    const prey = sim.mode === "ship" && p.sinking < 0 && inReach(p.x) && d < MONSTER_SIGHT;
+    const prey = sim.mode === "ship" && p.sinking < 0 && !sim.inHaven && inReach(p.x) === k.reach && d < k.sight;
     m.timer -= dt;
     if (m.state === "hunt") {
       m.rise = Math.max(0, m.rise - dt);
       if (prey) {
         // Swims fast under the water, straight for you.
         m.heading = Math.atan2(p.z - m.z, p.x - m.x);
-        const step = Math.min(d - 160, 130 * dt);
+        const step = Math.min(d - 160 * k.size, k.speed * dt);
         if (step > 0) {
-          m.x += Math.cos(m.heading) * step;
-          m.z += Math.sin(m.heading) * step;
+          const nx = m.x + Math.cos(m.heading) * step;
+          const nz = m.z + Math.sin(m.heading) * step;
+          // Islands are in its way (and it won't follow you into Blackwater Cove).
+          if (!islandAt(nx, nz, 60) && Math.hypot(nx - HAVEN.x, nz - HAVEN.z) > HAVEN_SAFE_RADIUS) {
+            m.x = nx;
+            m.z = nz;
+          }
         }
-        if (d < 320) {
+        if (d < 320 * Math.max(1, k.size)) {
           m.state = "surface";
           m.timer = 7;
-          sim.events.push({ k: "monster", what: "surface", x: m.x, z: m.z });
+          sim.events.push({ k: "monster", what: "surface", x: m.x, z: m.z, kind: m.kind });
         }
       } else {
-        // Wanders the deep.
+        // Wanders the deep, turning away from islands and the edge of its sea.
         m.heading += (Math.random() - 0.5) * dt;
         const nx = m.x + Math.cos(m.heading) * 40 * dt;
-        if (inReach(nx)) m.x = nx;
-        m.z = Math.max(-WORLD_HALF + 800, Math.min(WORLD_HALF - 800, m.z + Math.sin(m.heading) * 40 * dt));
+        const nz = m.z + Math.sin(m.heading) * 40 * dt;
+        if (this.monsterWater(m.kind, nx, nz)) {
+          m.x = nx;
+          m.z = nz;
+        } else m.heading += Math.PI * (0.5 + Math.random() * 0.5);
       }
       return;
     }
@@ -313,9 +444,9 @@ export class Hazards {
       m.rise = Math.min(1, m.rise + dt * 1.5);
       m.heading = Math.atan2(p.z - m.z, p.x - m.x);
       // Every couple of seconds, a lash of its tail.
-      if (m.rise >= 1 && Math.floor((m.timer + dt) / 2) !== Math.floor(m.timer / 2) && prey && d < MONSTER_REACH + p.cls.length * 0.4) {
-        sim.strikeShip(p, 70);
-        sim.events.push({ k: "monster", what: "lash", x: p.x, z: p.z });
+      if (m.rise >= 1 && Math.floor((m.timer + dt) / 2) !== Math.floor(m.timer / 2) && prey && d < MONSTER_REACH * Math.max(0.7, k.size) + p.cls.length * 0.4) {
+        sim.strikeShip(p, k.lash);
+        sim.events.push({ k: "monster", what: "lash", x: p.x, z: p.z, kind: m.kind });
       }
       if (m.timer <= 0) {
         m.state = "dive";
@@ -325,8 +456,12 @@ export class Hazards {
     }
     // Diving: down, then hunting again somewhere else.
     m.rise = Math.max(0, m.rise - dt * 0.8);
-    m.x += Math.cos(m.heading + Math.PI) * 80 * dt;
-    m.z += Math.sin(m.heading + Math.PI) * 80 * dt;
+    const nx = m.x + Math.cos(m.heading + Math.PI) * 80 * dt;
+    const nz = m.z + Math.sin(m.heading + Math.PI) * 80 * dt;
+    if (!islandAt(nx, nz, 60)) {
+      m.x = nx;
+      m.z = nz;
+    }
     if (m.timer <= 0) m.state = "hunt";
   }
 
@@ -366,9 +501,8 @@ export class Hazards {
   /** Your cannonball hitting a siren or the serpent. Returns true if it hit. */
   hitByBall(b: Ball) {
     const sim = this.sim;
-    if (b.y > 60) return false;
     for (const s of this.sirens) {
-      if (s.hp <= 0 || Math.hypot(b.x - s.x, b.z - s.z) > 34) continue;
+      if (b.y > 60 || s.hp <= 0 || Math.hypot(b.x - s.x, b.z - s.z) > 34) continue;
       s.hp -= b.damage;
       sim.events.push({ k: "hit", x: b.x, y: b.y, z: b.z, onPlayer: false, byPlayer: true, damage: b.damage });
       if (s.hp <= 0) {
@@ -378,20 +512,23 @@ export class Hazards {
       }
       return true;
     }
-    const m = this.monster;
-    if (m.state !== "dead" && m.rise > 0.5) {
+    for (const m of this.monsters) {
+      if (m.state === "dead" || m.rise <= 0.5) continue;
+      const k = MONSTER_KINDS[m.kind];
+      if (b.y > 60 * Math.max(1, k.size)) continue;
       // Its body arcs behind the head: count a hit anywhere along it.
       for (let i = 0; i < 6; i++) {
-        const bx = m.x - Math.cos(m.heading) * i * 50;
-        const bz = m.z - Math.sin(m.heading) * i * 50;
-        if (Math.hypot(b.x - bx, b.z - bz) > 50) continue;
+        const bx = m.x - Math.cos(m.heading) * i * 50 * k.size;
+        const bz = m.z - Math.sin(m.heading) * i * 50 * k.size;
+        if (Math.hypot(b.x - bx, b.z - bz) > 50 * Math.max(0.7, k.size)) continue;
         m.hp -= b.damage;
         sim.events.push({ k: "hit", x: b.x, y: b.y, z: b.z, onPlayer: false, byPlayer: true, damage: b.damage });
         if (m.hp <= 0) {
           m.state = "dead";
-          m.respawnAt = sim.time + 900;
-          sim.addBounty(400_000_000, 5000, 0);
-          sim.events.push({ k: "monster", what: "slain", x: m.x, z: m.z });
+          m.respawnAt = sim.time + k.respawn;
+          // Harder monsters pay more.
+          sim.addBounty(k.bounty, k.gold, 0);
+          sim.events.push({ k: "monster", what: "slain", x: m.x, z: m.z, kind: m.kind });
         }
         return true;
       }

@@ -11,6 +11,7 @@ import { WEAPONS, type WeaponId } from "./items";
 import { buildInterior, disposeInterior } from "./interior";
 import { buildIsland, disposeIsland } from "./land";
 import { ExtrasView, buildHides } from "./extrasView";
+import { MONSTER_KINDS } from "./hazards";
 import { HOME_ISLAND } from "./home";
 import { WorldPanel } from "./panel";
 import {
@@ -144,20 +145,20 @@ function buildWaterspout() {
   return g;
 }
 
-/** The Gnashjaw: a great sea serpent, its coils arching out of the water. */
-function buildSerpent() {
+/** A sea serpent, its coils arching out of the water: colored and sized by its kind (a Reef Snapper is half the Gnashjaw's size; the Leviathan, nearly twice). */
+function buildSerpent(color: string, size: number) {
   const g = new THREE.Group();
-  const scales = new THREE.MeshStandardMaterial({ color: "#1f3b2d", roughness: 0.6, metalness: 0.2 });
+  const scales = new THREE.MeshStandardMaterial({ color, roughness: 0.6, metalness: 0.2 });
   for (let i = 0; i < 7; i++) {
-    const seg = new THREE.Mesh(new THREE.SphereGeometry(30 - i * 2.4, 16, 12), scales);
+    const seg = new THREE.Mesh(new THREE.SphereGeometry((30 - i * 2.4) * size, 16, 12), scales);
     seg.name = "seg";
     g.add(seg);
   }
   const head = new THREE.Group();
   head.name = "head";
-  head.scale.setScalar(1.8);
+  head.scale.setScalar(1.8 * size);
   const skull = new THREE.Mesh(new THREE.BoxGeometry(38, 16, 20), scales);
-  const jaw = new THREE.Mesh(new THREE.BoxGeometry(34, 6, 18), new THREE.MeshStandardMaterial({ color: "#14261d" }));
+  const jaw = new THREE.Mesh(new THREE.BoxGeometry(34, 6, 18), new THREE.MeshStandardMaterial({ color: new THREE.Color(color).multiplyScalar(0.6) }));
   jaw.position.set(2, -10, 0);
   jaw.rotation.z = -0.25;
   const eyeMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(3, 2.2, 0.2) });
@@ -1083,19 +1084,19 @@ export class SeaRenderer {
 
   private flash = 0;
   private sirenViews = new Map<number, THREE.Group>();
-  private monsterView: THREE.Group | null = null;
+  private monsterViews = new Map<number, THREE.Group>();
 
   /** Rain, fog and storms: darker skies, shorter sight, rain around you, lightning flashes. */
   private applyWeather(sim: Sim, dt: number) {
     const hz = sim.hazards;
     const a = hz.weatherAmount;
     const kind = hz.weather;
-    const gloom = kind === "hurricane" ? 0.85 : kind === "storm" ? 0.65 : kind === "rain" ? 0.35 : kind === "fog" ? 0.15 : 0;
+    const gloom = { hurricane: 0.85, squall: 0.75, storm: 0.65, hail: 0.55, rain: 0.35, fog: 0.15, clear: 0 }[kind];
     const grey = new THREE.Color(0.32, 0.34, 0.38);
     this.fog.color.lerp(grey, gloom * a);
     // Fog and storms close in.
-    const near = kind === "fog" ? 120 : kind === "hurricane" ? 80 : kind === "storm" ? 300 : 650;
-    const far = kind === "fog" ? 900 : kind === "hurricane" ? 1000 : kind === "storm" ? 1500 : kind === "rain" ? 2200 : 2700;
+    const near = { fog: 120, hurricane: 80, squall: 120, storm: 300, hail: 250, rain: 650, clear: 650 }[kind];
+    const far = { fog: 900, hurricane: 1000, squall: 1200, storm: 1500, hail: 1600, rain: 2200, clear: 2700 }[kind];
     this.fog.near = (650 + (near - 650) * a) * this.viewScale;
     this.fog.far = (2700 + (far - 2700) * a) * this.viewScale;
     this.skyUniforms.uHorizon.value.lerp(grey, gloom * a);
@@ -1110,15 +1111,15 @@ export class SeaRenderer {
     const waves = this.oceanUniforms.uWaves.value as THREE.Vector4[];
     waves.forEach((w, i) => (w.z = WAVES[i][2] * waveState.scale));
     // Rain falls all around you.
-    if ((kind === "rain" || kind === "storm" || kind === "hurricane") && a > 0.05) {
-      const n = Math.round((kind === "hurricane" ? 150 : kind === "storm" ? 90 : 50) * a * Math.min(dt, 0.05) * 60);
+    if (kind !== "clear" && kind !== "fog" && a > 0.05) {
+      const n = Math.round(({ hurricane: 150, squall: 130, storm: 90, hail: 70, rain: 50 } as const)[kind] * a * Math.min(dt, 0.05) * 60);
       const c = this.camTarget;
-      // A hurricane drives the rain sideways.
-      const wind = kind === "hurricane" ? 900 : kind === "storm" ? 60 : 0;
-      const wx = Math.cos(sim.hazards.windDir) * wind;
-      const wz = Math.sin(sim.hazards.windDir) * wind;
+      // A hurricane drives the rain sideways; a squall's gusts whip it about.
+      const wind = kind === "hurricane" ? 900 : kind === "squall" ? 500 + 500 * Math.sin(sim.time * 1.7) : kind === "storm" ? 60 : 0;
+      const wx = Math.cos(sim.hazards.windDir + (kind === "squall" ? Math.sin(sim.time * 0.6) * 2 : 0)) * wind;
+      const wz = Math.sin(sim.hazards.windDir + (kind === "squall" ? Math.sin(sim.time * 0.6) * 2 : 0)) * wind;
       for (let i = 0; i < n; i++) {
-        puff(this.smoke, this.glow, "rain", c.x + (Math.random() - 0.5) * 500, c.y + 120 + Math.random() * 80, c.z + (Math.random() - 0.5) * 500, wx, wz);
+        puff(this.smoke, this.glow, kind === "hail" ? "hail" : "rain", c.x + (Math.random() - 0.5) * 500, c.y + 120 + Math.random() * 80, c.z + (Math.random() - 0.5) * 500, wx, wz);
       }
     }
   }
@@ -1191,25 +1192,30 @@ export class SeaRenderer {
       siren.rotation.y = Math.atan2(c.x - s.x, c.z - s.z);
     }
     this.syncVortices(sim);
-    const m = sim.hazards.monster;
-    if (!this.monsterView) {
-      this.monsterView = buildSerpent();
-      this.scene.add(this.monsterView);
-    }
-    const v = this.monsterView;
-    v.visible = m.rise > 0.02 && Math.hypot(m.x - c.x, m.z - c.z) < 3000;
-    if (v.visible) {
+    for (const m of sim.hazards.monsters) {
+      const k = MONSTER_KINDS[m.kind];
+      const show = m.rise > 0.02 && Math.hypot(m.x - c.x, m.z - c.z) < 3000;
+      let v = this.monsterViews.get(m.id);
+      if (!v && !show) continue;
+      if (!v) {
+        v = buildSerpent(k.color, k.size);
+        this.monsterViews.set(m.id, v);
+        this.scene.add(v);
+      }
+      v.visible = show;
+      if (!show) continue;
       // Arcing coils behind the head, rising out of the sea.
+      const s = k.size;
       const segs = v.children.filter((o) => o.name === "seg");
       segs.forEach((seg, i) => {
-        const back = i * 50;
+        const back = i * 50 * s;
         const wave = Math.sin(sim.time * 3 - i * 0.9);
-        seg.position.set(m.x - Math.cos(m.heading) * back, (m.rise * 110 - i * 8) * (0.6 + 0.4 * wave) - 45, m.z - Math.sin(m.heading) * back);
+        seg.position.set(m.x - Math.cos(m.heading) * back, ((m.rise * 110 - i * 8) * (0.6 + 0.4 * wave) - 45) * s, m.z - Math.sin(m.heading) * back);
       });
       const head = v.getObjectByName("head")!;
-      head.position.set(m.x + Math.cos(m.heading) * 45, m.rise * 130 - 30, m.z + Math.sin(m.heading) * 45);
+      head.position.set(m.x + Math.cos(m.heading) * 45 * s, (m.rise * 130 - 30) * s, m.z + Math.sin(m.heading) * 45 * s);
       head.rotation.y = -m.heading;
-      if (Math.random() < 0.3) puff(this.smoke, this.glow, "spray", m.x, 2, m.z);
+      if (Math.random() < 0.3 * s) puff(this.smoke, this.glow, "spray", m.x, 2, m.z);
     }
   }
 
@@ -1263,6 +1269,15 @@ export class SeaRenderer {
           break;
         case "rumble":
           this.shake = Math.max(this.shake, 0.5);
+          break;
+        case "gust":
+          this.shake = Math.max(this.shake, 0.6);
+          for (let i = 0; i < 20; i++) p("spray", sim.player.x + (Math.random() - 0.5) * 80, 4, sim.player.z + (Math.random() - 0.5) * 80);
+          break;
+        case "rogueWave":
+          this.shake = Math.max(this.shake, 1.6);
+          this.effects.ring(e.x, 3, e.z, 260, "#e0f2fe", 1.2);
+          for (let i = 0; i < 60; i++) p("splash", e.x + (Math.random() - 0.5) * 140, 4 + Math.random() * 20, e.z + (Math.random() - 0.5) * 140);
           break;
         case "monster":
           if (e.what === "lash") {

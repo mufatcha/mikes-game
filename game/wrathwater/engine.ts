@@ -30,6 +30,7 @@ import { HOME_BUILDINGS, HOME_ISLAND, HOME_PRICE, type HomeBuildingId } from "./
 import { loadSettings, onSettings, type KeyAction, type WwSettings } from "./settings";
 import type { MusicMood } from "./audio";
 import { newMate, raceFx, type HatStyle, type Mate } from "./crew";
+import { MONSTER_KINDS, TIER_INFO, type WeatherKind } from "./hazards";
 import { DIVE_TIME, MUTAGEN_PRICE, MUTATIONS, POTIONS, POTION_IDS, WRECKS, type PotionId } from "./extras";
 import { SeaAudio } from "./audio";
 import { CREW_STATE_HZ } from "@/shared/wrathwater";
@@ -91,6 +92,9 @@ const STEP = 1 / 60;
  * Quartermaster Bess, your old first mate and the only other survivor when
  * Cinder Mawgrave burned your ship, talks you through the tutorial.
  */
+/** The HUD's name for each kind of weather. */
+const WEATHER_NAMES: Record<WeatherKind, string> = { hurricane: "Hurricane", storm: "Storm", hail: "Hail", squall: "Squall", rain: "Rain", fog: "Fog", clear: "" };
+
 const BESS_LINES = [
   "She's no beauty, but she floats. Let's get some wind in her.",
   "Easy on the wheel, now. Feel how she turns.",
@@ -2297,17 +2301,39 @@ export class WrathwaterEngine {
           e.small ? "danger" : "info",
         );
         break;
-      case "weather":
-        this.notice(
-          {
-            hurricane: "HURRICANE! The wind will throw your ship about, lightning strikes everywhere, and anything smaller than a Frigate takes a beating. Find shelter or ride it out.",
-            storm: "A storm is rolling in: rough seas and lightning. Marines can't see as far.",
-            rain: "It's starting to rain.",
-            fog: "Fog is closing in. Marines can't see as far either.",
-            clear: "",
-          }[e.kind],
-          e.kind === "storm" || e.kind === "hurricane" ? "danger" : "info",
-        );
+      case "weather": {
+        const reach = inReach(this.sim.mode === "foot" && this.sim.shore.hero ? this.sim.shore.hero.x : this.sim.player.x);
+        // Out in the Reach the sky turns every few seconds: shorter warnings.
+        const text: Record<WeatherKind, string> = reach
+          ? {
+              hurricane: "The sky turns: HURRICANE! Even a Frigate takes a beating out here.",
+              storm: "The sky turns: STORM. Lightning is hunting masts.",
+              hail: "The sky turns: HAIL! Ice the size of fists is hammering your deck. Get indoors if you're ashore.",
+              squall: "The sky turns: SQUALL! Gusts out of nowhere will slam your ship sideways and spin her.",
+              rain: "The sky turns: driving rain.",
+              fog: "The sky turns: thick fog.",
+              clear: "",
+            }
+          : {
+              hurricane: "HURRICANE! The wind will throw your ship about, lightning strikes everywhere, and anything smaller than a Frigate takes a beating. Find shelter or ride it out.",
+              storm: "A storm is rolling in: rough seas and lightning. Marines can't see as far.",
+              hail: "Hail!",
+              squall: "A squall!",
+              rain: "It's starting to rain.",
+              fog: "Fog is closing in. Marines can't see as far either.",
+              clear: "",
+            };
+        this.notice(text[e.kind], e.kind === "rain" || e.kind === "fog" ? "info" : "danger");
+        if (e.kind === "hail" || e.kind === "squall") this.audio.thunder(0.6);
+        break;
+      }
+      case "gust":
+        this.audio.thunder(0.25);
+        break;
+      case "rogueWave":
+        this.audio.splash(1);
+        this.audio.thud(1);
+        this.notice(`A ROGUE WAVE crashes over your deck!${e.lost ? " A sailor is washed overboard." : ""}`, "danger");
         break;
       case "vortex":
         this.audio.thunder(0.5);
@@ -2387,18 +2413,20 @@ export class WrathwaterEngine {
         this.audio.sink(0.9);
         this.notice("ERUPTION! Fire is raining down!", "danger");
         break;
-      case "monster":
+      case "monster": {
+        const k = MONSTER_KINDS[e.kind];
         if (e.what === "surface") {
-          this.audio.roar(0.8);
-          this.notice("THE GNASHJAW! A sea serpent rises beside you. Hit it while it's up!", "danger");
+          this.audio.roar(k.tier === "easy" ? 0.4 : k.tier === "deadly" ? 1 : 0.8);
+          this.notice(`${k.name.toUpperCase()} (${TIER_INFO[k.tier].label})! A sea monster rises beside you. Hit it while it's up!`, "danger");
         } else if (e.what === "lash") {
           this.audio.thud(1);
         } else {
           this.audio.fanfare();
-          this.notice("You slew the Gnashjaw! +400,000,000 bounty and 5,000 gold.", "bounty");
-          this.gainXp(800);
+          this.notice(`You slew ${k.name.startsWith("The ") ? k.name.charAt(0).toLowerCase() + k.name.slice(1) : `a ${k.name}`}! +${k.bounty.toLocaleString("en-US")} bounty and ${k.gold.toLocaleString("en-US")} gold.`, "bounty");
+          this.gainXp(k.xp);
         }
         break;
+      }
       case "bossAppears":
         this.audio.alarm();
         this.audio.roar(0.6);
@@ -2714,8 +2742,8 @@ export class WrathwaterEngine {
         ...(sim.hazards.weather !== "clear" && sim.hazards.weatherAmount > 0.3
           ? [
               {
-                text: { hurricane: "Hurricane", storm: "Storm", rain: "Rain", fog: "Fog", clear: "" }[sim.hazards.weather],
-                tone: (sim.hazards.weather === "storm" || sim.hazards.weather === "hurricane" ? "bad" : "good") as "bad" | "good",
+                text: WEATHER_NAMES[sim.hazards.weather],
+                tone: (sim.hazards.weather === "rain" || sim.hazards.weather === "fog" ? "good" : "bad") as "bad" | "good",
               },
             ]
           : []),
@@ -2872,6 +2900,45 @@ export class WrathwaterEngine {
       g.textAlign = "center";
       g.fillText(isl.name, x, z - Math.max(6, isl.radius * k) - 4);
     }
+    // Every sea monster, colored by how hard it is (the Reach's once you've been there).
+    for (const m of sim.hazards.monsters) {
+      const kd = MONSTER_KINDS[m.kind];
+      if (kd.reach && !reach) continue;
+      const [x, z] = toMap(m.x, m.z);
+      const col = TIER_INFO[kd.tier].color;
+      g.textAlign = "center";
+      if (m.state === "dead") {
+        g.strokeStyle = "rgba(148,163,184,0.7)";
+        g.lineWidth = 2;
+        g.beginPath();
+        g.moveTo(x - 5, z - 5);
+        g.lineTo(x + 5, z + 5);
+        g.moveTo(x + 5, z - 5);
+        g.lineTo(x - 5, z + 5);
+        g.stroke();
+        g.fillStyle = "rgba(148,163,184,0.8)";
+        g.font = "10px sans-serif";
+        g.fillText(`${kd.name} (slain)`, x, z + 16);
+        continue;
+      }
+      const r = 5 + ({ easy: 0, medium: 1.5, hard: 3, deadly: 5 } as const)[kd.tier];
+      g.fillStyle = col;
+      g.strokeStyle = "#000";
+      g.lineWidth = 1.5;
+      g.beginPath();
+      g.moveTo(x, z - r);
+      g.lineTo(x + r, z);
+      g.lineTo(x, z + r);
+      g.lineTo(x - r, z);
+      g.closePath();
+      g.fill();
+      g.stroke();
+      g.font = "bold 10px sans-serif";
+      g.fillText(kd.name, x, z + r + 11);
+      g.fillStyle = "rgba(255,255,255,0.75)";
+      g.font = "9px sans-serif";
+      g.fillText(`${TIER_INFO[kd.tier].label} · ${kd.gold.toLocaleString("en-US")} g`, x, z + r + 21);
+    }
     for (const s of sim.ships) {
       if (!s.escort || s.sinking >= 0) continue;
       const [x, z] = toMap(s.x, s.z);
@@ -2958,6 +3025,25 @@ export class WrathwaterEngine {
         const [x, z] = toMap(cr.x, cr.z);
         g.fillStyle = "#facc15";
         g.fillRect(x - 2, z - 2, 4, 4);
+      }
+      // Sea monsters nearby: a diamond in their difficulty's color.
+      for (const m of sim.hazards.monsters) {
+        if (m.state === "dead") continue;
+        const [x, z] = toMap(m.x, m.z);
+        if (Math.hypot(x - R, z - R) > R) continue;
+        const kd = MONSTER_KINDS[m.kind];
+        const r = kd.tier === "deadly" ? 7 : kd.tier === "hard" ? 6 : 5;
+        g.fillStyle = TIER_INFO[kd.tier].color;
+        g.strokeStyle = "#000";
+        g.lineWidth = 1;
+        g.beginPath();
+        g.moveTo(x, z - r);
+        g.lineTo(x + r, z);
+        g.lineTo(x, z + r);
+        g.lineTo(x - r, z);
+        g.closePath();
+        g.fill();
+        g.stroke();
       }
     }
     for (const s of sim.ships) {

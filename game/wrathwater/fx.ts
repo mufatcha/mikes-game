@@ -128,6 +128,7 @@ export type PuffKind =
   | "venom"
   | "ash"
   | "rain"
+  | "hail"
   | "wind"
   | "iron";
 
@@ -182,6 +183,9 @@ export function puff(smoke: ParticleLayer, glow: ParticleLayer, kind: PuffKind, 
       break;
     case "blood":
       smoke.add({ x, y, z, vx: (r() - 0.5) * 40, vy: 10 + r() * 30, vz: (r() - 0.5) * 40, life: 0.5, size: 2, grow: 0, r: 0.6, g: 0.05, b: 0.05, a: 0.9, gravity: 90 });
+      break;
+    case "hail":
+      smoke.add({ x, y, z, vx: vx * 0.3, vy: -520, vz: vz * 0.3, life: 0.45, size: 2.6, grow: 0, r: 0.95, g: 0.97, b: 1, a: 0.9, gravity: 0 });
       break;
     case "rain":
       smoke.add({ x, y, z, vx: vx * 0.2, vy: -420, vz: vz * 0.2, life: 0.55, size: 1.6, grow: 0, r: 0.75, g: 0.82, b: 0.95, a: 0.5, gravity: 0 });

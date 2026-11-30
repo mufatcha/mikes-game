@@ -29,6 +29,9 @@ import WrathwaterSettings from "./WrathwaterSettings";
 import WrathwaterCrew from "./WrathwaterCrew";
 import { RACES, RACE_IDS, type RaceId } from "@/game/wrathwater/crew";
 import { MUTAGEN_PRICE, MUTATIONS, POTIONS, POTION_IDS } from "@/game/wrathwater/extras";
+import { MONSTER_KINDS, TIER_INFO, type MonsterKindId } from "@/game/wrathwater/hazards";
+
+const MONSTER_KIND_IDS = Object.keys(MONSTER_KINDS) as MonsterKindId[];
 import { PAD_BACK_EVENT, setPadGameplay } from "@/lib/gamepad";
 import {
   FRUITS,
@@ -2150,6 +2153,47 @@ function HomeIsland({ engine, onClose }: { engine: WrathwaterEngine; onClose: ()
   );
 }
 
+/** Every sea monster on the chart: how hard it is, what it pays, and whether it's out there right now. */
+function MonsterList({ engine }: { engine: WrathwaterEngine }) {
+  const sim = engine.sim;
+  const reach = sim.save.reachSeen;
+  const kinds = MONSTER_KIND_IDS.filter((id) => reach || !MONSTER_KINDS[id].reach);
+  return (
+    <div className="mt-3">
+      <h3 className="text-xs font-bold uppercase tracking-widest text-red-300">Sea monsters (the harder, the richer)</h3>
+      <div className="mt-2 grid gap-2 sm:grid-cols-2">
+        {kinds.map((id) => {
+          const k = MONSTER_KINDS[id];
+          const all = sim.hazards.monsters.filter((m) => m.kind === id);
+          const alive = all.filter((m) => m.state !== "dead").length;
+          const tier = TIER_INFO[k.tier];
+          return (
+            <div key={id} className="flex items-center gap-2 rounded-lg bg-white/5 p-2 ring-1 ring-white/10">
+              <span className="h-3 w-3 shrink-0 rotate-45 ring-1 ring-black" style={{ background: tier.color }} />
+              <div className="flex-1">
+                <p className="text-sm font-semibold">
+                  {k.name}{" "}
+                  <span className="text-xs font-bold" style={{ color: tier.color }}>
+                    {tier.label}
+                  </span>
+                </p>
+                <p className="text-[11px] text-zinc-400">
+                  {k.hp.toLocaleString("en-US")} health · hits for {k.lash} · {k.reach ? "the Tempest Reach" : "the home sea"} · {alive}/{all.length} out there
+                </p>
+              </div>
+              <div className="text-right text-xs">
+                <p className="font-bold text-amber-300">{k.gold.toLocaleString("en-US")} g</p>
+                <p className="text-zinc-400">฿{k.bounty.toLocaleString("en-US")}</p>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      {!reach && <p className="mt-1 text-[11px] text-zinc-500">Harder monsters lurk past the Stormwall, in the Tempest Reach.</p>}
+    </div>
+  );
+}
+
 /** The whole sea, drawn by the engine onto a canvas. */
 function WorldMap({ engine, onClose }: { engine: WrathwaterEngine; onClose: () => void }) {
   const ref = useRef<HTMLCanvasElement>(null);
@@ -2163,6 +2207,7 @@ function WorldMap({ engine, onClose }: { engine: WrathwaterEngine; onClose: () =
         <span className="text-xs text-zinc-400">Esc closes · gold ring: your quest</span>
       </div>
       <canvas ref={ref} width={1100} height={720} className="mt-3 w-full rounded-lg" />
+      <MonsterList engine={engine} />
       <PanelButton primary onClick={onClose}>
         Close the chart
       </PanelButton>

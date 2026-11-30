@@ -24,7 +24,7 @@ import {
   type ShipClassId,
 } from "./data";
 import { Shore, type WalkerKind } from "./foot";
-import { Hazards, type WeatherKind } from "./hazards";
+import { Hazards, type MonsterKindId, type WeatherKind } from "./hazards";
 import { HOME_ISLAND, produce } from "./home";
 import { crewFx, raceFx, syncMates } from "./crew";
 import { BASE_BREATH, DIVE_TIME, Extras, MUTATIONS, MUTATION_IDS, POTIONS, WRECKS, WRECK_RESPAWN, boostFx, type MutationId, type PotionId } from "./extras";
@@ -211,7 +211,9 @@ export type SimEvent =
   | { k: "rumble" }
   | { k: "vortex"; what: "whirlpool" | "waterspout"; x: number; z: number }
   | { k: "eruption"; x: number; z: number }
-  | { k: "monster"; what: "surface" | "lash" | "slain"; x: number; z: number }
+  | { k: "monster"; what: "surface" | "lash" | "slain"; x: number; z: number; kind: MonsterKindId }
+  | { k: "gust" }
+  | { k: "rogueWave"; x: number; z: number; lost: boolean }
   | { k: "bossAppears" }
   | { k: "bossPhase"; phase: number }
   | { k: "bossDefeated" }
@@ -1788,6 +1790,8 @@ export class Sim {
 
     for (const s of this.ships) {
       if (s === p || s.remote || s.sinking >= 0 || s.ai.hunter) continue;
+      // The Cinderwake comes out on the far side of the volcano, which can be farther than the usual range: she stays while you're near it.
+      if (s.boss && Math.hypot(p.x - VOLCANO.x, p.z - VOLCANO.z) < VOLCANO.radius + 4000) continue;
       if (Math.hypot(s.x - p.x, s.z - p.z) > DESPAWN_RANGE) s.sinking = SINK_TIME; // quietly removed
     }
 
