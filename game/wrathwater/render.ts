@@ -12,6 +12,7 @@ import { buildInterior, disposeInterior } from "./interior";
 import { buildIsland, disposeIsland } from "./land";
 import { ExtrasView, buildHides } from "./extrasView";
 import { MONSTER_KINDS } from "./hazards";
+import { buildMonster, poseMonster } from "./monsterModels";
 import { HOME_ISLAND } from "./home";
 import { WorldPanel } from "./panel";
 import {
@@ -41,7 +42,10 @@ import { forward, sideNormal, type Sim, type SimEvent, type Side } from "./sim";
 import { HAVEN, ISLANDS, VOLCANO, WAVES, groundHeight, hillProfile, islandAt, waveHeight, waveState } from "./world";
 
 /** How someone of yours looks: your own race, or a crewmate's race, coat and hat. */
-function lookFor(sim: Sim, w: { kind: string; mate?: number }): PersonLook {
+function lookFor(sim: Sim, w: { kind: string; mate?: number; thug?: boolean; skarn?: boolean }): PersonLook {
+  // Skarn Vell in his red coat and tricorn; his thugs in grey with bandanas.
+  if (w.skarn) return { coat: "#7f1d1d", hat: "tricorn" };
+  if (w.thug) return { coat: "#3f3f46", hat: "bandana" };
   if (w.kind === "hero") return { skin: sim.save.mutations.includes("scales") ? "#5f8a4a" : RACES[sim.save.race].skin, feature: RACES[sim.save.race].feature };
   if (w.kind === "crew") {
     const m = sim.save.mates.find((x) => x.id === w.mate);
@@ -145,38 +149,6 @@ function buildWaterspout() {
   return g;
 }
 
-/** A sea serpent, its coils arching out of the water: colored and sized by its kind (a Reef Snapper is half the Gnashjaw's size; the Leviathan, nearly twice). */
-function buildSerpent(color: string, size: number) {
-  const g = new THREE.Group();
-  const scales = new THREE.MeshStandardMaterial({ color, roughness: 0.6, metalness: 0.2 });
-  for (let i = 0; i < 7; i++) {
-    const seg = new THREE.Mesh(new THREE.SphereGeometry((30 - i * 2.4) * size, 16, 12), scales);
-    seg.name = "seg";
-    g.add(seg);
-  }
-  const head = new THREE.Group();
-  head.name = "head";
-  head.scale.setScalar(1.8 * size);
-  const skull = new THREE.Mesh(new THREE.BoxGeometry(38, 16, 20), scales);
-  const jaw = new THREE.Mesh(new THREE.BoxGeometry(34, 6, 18), new THREE.MeshStandardMaterial({ color: new THREE.Color(color).multiplyScalar(0.6) }));
-  jaw.position.set(2, -10, 0);
-  jaw.rotation.z = -0.25;
-  const eyeMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(3, 2.2, 0.2) });
-  for (const z of [-8, 8]) {
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(2.4, 8, 6), eyeMat);
-    eye.position.set(12, 5, z);
-    head.add(eye);
-  }
-  for (let i = 0; i < 6; i++) {
-    const fang = new THREE.Mesh(new THREE.ConeGeometry(1.2, 6, 5), new THREE.MeshStandardMaterial({ color: "#f5f5f4" }));
-    fang.position.set(16 - i * 4, -8, i % 2 ? 6 : -6);
-    fang.rotation.z = Math.PI;
-    head.add(fang);
-  }
-  head.add(skull, jaw);
-  g.add(head);
-  return g;
-}
 
 /**
  * Islands are built when you come within this distance of their shore and
@@ -1198,24 +1170,14 @@ export class SeaRenderer {
       let v = this.monsterViews.get(m.id);
       if (!v && !show) continue;
       if (!v) {
-        v = buildSerpent(k.color, k.size);
+        v = buildMonster(k);
         this.monsterViews.set(m.id, v);
         this.scene.add(v);
       }
       v.visible = show;
       if (!show) continue;
-      // Arcing coils behind the head, rising out of the sea.
-      const s = k.size;
-      const segs = v.children.filter((o) => o.name === "seg");
-      segs.forEach((seg, i) => {
-        const back = i * 50 * s;
-        const wave = Math.sin(sim.time * 3 - i * 0.9);
-        seg.position.set(m.x - Math.cos(m.heading) * back, ((m.rise * 110 - i * 8) * (0.6 + 0.4 * wave) - 45) * s, m.z - Math.sin(m.heading) * back);
-      });
-      const head = v.getObjectByName("head")!;
-      head.position.set(m.x + Math.cos(m.heading) * 45 * s, (m.rise * 130 - 30) * s, m.z + Math.sin(m.heading) * 45 * s);
-      head.rotation.y = -m.heading;
-      if (Math.random() < 0.3 * s) puff(this.smoke, this.glow, "spray", m.x, 2, m.z);
+      poseMonster(v, m, k, sim.time);
+      if (Math.random() < 0.3 * k.size) puff(this.smoke, this.glow, "spray", m.x, 2, m.z);
     }
   }
 
@@ -1613,6 +1575,8 @@ export class SeaRenderer {
       const puffed = isHero && sim.bouncing ? 1 + 0.08 * Math.sin(sim.time * 14) : 0;
       if (puffed) v.group.scale.set(1.7 * puffed, 1.25, 1.7 * puffed);
       else if (isHero) v.group.scale.set(1, 1, 1);
+      // Skarn stands a head taller than his thugs.
+      else if (w.skarn) v.group.scale.setScalar(1.25);
     }
     for (const [id, v] of this.people) {
       if (seen.has(id)) continue;

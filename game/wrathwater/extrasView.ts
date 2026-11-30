@@ -6,7 +6,11 @@
 import * as THREE from "three";
 import type { Sim } from "./sim";
 import { TRAIN_ISLAND, TRAIN_RADIUS, WRECKS } from "./extras";
-import { BEACH_TOP, groundHeight, type Island } from "./world";
+import { BEACH_TOP, HAVEN, groundHeight, type Island } from "./world";
+import { drawEmblem, type Emblem } from "./crew";
+
+/** Skarn Vell's banner: a red skull on black. */
+const SKARN_FLAG: Emblem = { shape: "skull", fg: "#dc2626", bg: "#111111" };
 
 const std = (color: string, extra: THREE.MeshStandardMaterialParameters = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.85, ...extra });
 
@@ -281,8 +285,26 @@ export class ExtrasView {
   private monkeys = new Map<number, THREE.Group>();
   private pet: THREE.Group | null = null;
   private smoke: THREE.Mesh[] = [];
+  /** The flag over Blackwater Cove: Skarn's until you take it, then your emblem. */
+  private flag: THREE.Mesh;
+  private flagCanvas = document.createElement("canvas");
+  private flagKey = "";
 
   constructor() {
+    // The flagpole on Blackwater Cove's hill.
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(1.8, 2.4, 170, 8), std("#5b4030"));
+    const px = HAVEN.hill.x;
+    const pz = HAVEN.hill.z;
+    const py = groundHeight(px, pz) ?? BEACH_TOP;
+    pole.position.set(px, py + 85, pz);
+    this.group.add(pole);
+    this.flagCanvas.width = 192;
+    this.flagCanvas.height = 128;
+    const tex = new THREE.CanvasTexture(this.flagCanvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    this.flag = new THREE.Mesh(new THREE.PlaneGeometry(96, 64, 8, 1), new THREE.MeshStandardMaterial({ map: tex, emissiveMap: tex, emissive: new THREE.Color(0.55, 0.55, 0.55), side: THREE.DoubleSide, roughness: 0.9 }));
+    this.flag.position.set(px + 48, py + 136, pz);
+    this.group.add(this.flag);
     for (const w of WRECKS) {
       const v = buildWreck(w.lean);
       v.position.set(w.x, 0, w.z);
@@ -310,6 +332,19 @@ export class ExtrasView {
 
   update(sim: Sim, camX: number, camZ: number) {
     const t = sim.time;
+    // Whose flag flies over the cove.
+    const e = sim.save.coveFreed ? sim.save.emblem : SKARN_FLAG;
+    const key = `${e.shape}${e.fg}${e.bg}`;
+    if (key !== this.flagKey) {
+      this.flagKey = key;
+      const c = this.flagCanvas;
+      const g = c.getContext("2d")!;
+      g.fillStyle = e.bg;
+      g.fillRect(0, 0, c.width, c.height);
+      drawEmblem(g, c.width / 2, c.height / 2 - 6, c.height * 0.62, e.shape, e.fg);
+      ((this.flag.material as THREE.MeshStandardMaterial).map as THREE.CanvasTexture).needsUpdate = true;
+    }
+    this.flag.rotation.y = Math.sin(t * 1.3) * 0.25;
     for (let i = 0; i < this.wrecks.length; i++) {
       const v = this.wrecks[i];
       const w = WRECKS[i];

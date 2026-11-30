@@ -29,9 +29,7 @@ import WrathwaterSettings from "./WrathwaterSettings";
 import WrathwaterCrew from "./WrathwaterCrew";
 import { RACES, RACE_IDS, type RaceId } from "@/game/wrathwater/crew";
 import { MUTAGEN_PRICE, MUTATIONS, POTIONS, POTION_IDS } from "@/game/wrathwater/extras";
-import { MONSTER_KINDS, TIER_INFO, type MonsterKindId } from "@/game/wrathwater/hazards";
-
-const MONSTER_KIND_IDS = Object.keys(MONSTER_KINDS) as MonsterKindId[];
+import { MONSTER_KINDS, MONSTER_KIND_IDS, TIER_INFO } from "@/game/wrathwater/hazards";
 import { PAD_BACK_EVENT, setPadGameplay } from "@/lib/gamepad";
 import {
   FRUITS,
@@ -2047,8 +2045,8 @@ function introText(save: SaveData, page: number) {
   const marine = save.side === "marine";
   return [
     `Three nights ago, the Cinderwake came out of the smoke. Captain Cinder Mawgrave burned your ${marine ? "Marine cutter" : "ship"} to the waterline, and dragged your crew away in chains toward the Tempest Reach, beyond the Stormwall.`,
-    `You washed up at Blackwater Cove with a dull sword and the clothes on your back. Quartermaster Bess, the only other survivor, has found you a battered old sloop. "It floats," she says. "That's a start."`,
-    `Build a crew. Build a ship strong enough to ride out the Stormwall. Then find Mawgrave, ${save.captain}, and take back everything he took.`,
+    `You washed up at Blackwater Cove with a dull sword and the clothes on your back. It used to be a free port. Now Mawgrave's tithe-collector, Skarn Vell, runs it: his thugs squeeze every shopkeeper, and his lookout boat watches the water.`,
+    `Quartermaster Bess, the only other survivor, has found you a battered old sloop. "It floats," she says. "First we take the cove back from Skarn. Then we build a crew, a ship strong enough for the Stormwall, and we go after Mawgrave, ${save.captain}."`,
   ][page];
 }
 
@@ -2160,12 +2158,12 @@ function MonsterList({ engine }: { engine: WrathwaterEngine }) {
   const kinds = MONSTER_KIND_IDS.filter((id) => reach || !MONSTER_KINDS[id].reach);
   return (
     <div className="mt-3">
-      <h3 className="text-xs font-bold uppercase tracking-widest text-red-300">Sea monsters (the harder, the richer)</h3>
+      <h3 className="text-xs font-bold uppercase tracking-widest text-red-300">Sea monsters: {kinds.length}, no two alike (the harder, the richer)</h3>
       <div className="mt-2 grid gap-2 sm:grid-cols-2">
         {kinds.map((id) => {
           const k = MONSTER_KINDS[id];
-          const all = sim.hazards.monsters.filter((m) => m.kind === id);
-          const alive = all.filter((m) => m.state !== "dead").length;
+          const m = sim.hazards.monsters.find((x) => x.kind === id);
+          const slain = m?.state === "dead";
           const tier = TIER_INFO[k.tier];
           return (
             <div key={id} className="flex items-center gap-2 rounded-lg bg-white/5 p-2 ring-1 ring-white/10">
@@ -2177,8 +2175,10 @@ function MonsterList({ engine }: { engine: WrathwaterEngine }) {
                     {tier.label}
                   </span>
                 </p>
-                <p className="text-[11px] text-zinc-400">
-                  {k.hp.toLocaleString("en-US")} health · hits for {k.lash} · {k.reach ? "the Tempest Reach" : "the home sea"} · {alive}/{all.length} out there
+                <p className="text-[11px] text-zinc-300">{k.blurb}</p>
+                <p className="text-[11px] text-zinc-500">
+                  {k.hp.toLocaleString("en-US")} health · hits for {k.lash} · {k.reach ? "the Tempest Reach" : "the home sea"}
+                  {slain ? ` · slain (back in ${Math.max(1, Math.ceil((m!.respawnAt - sim.time) / 60))} min)` : ""}
                 </p>
               </div>
               <div className="text-right text-xs">

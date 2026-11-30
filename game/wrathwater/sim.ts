@@ -118,6 +118,8 @@ export interface Ship {
   surrendered?: boolean;
   /** Cinder Mawgrave's Cinderwake. */
   boss?: boolean;
+  /** Skarn Vell's lookout boat, watching Blackwater Cove (the tutorial's first fight). */
+  lookout?: boolean;
   /** Which of the boss's fight stages it's reached (0, then 1 when it calls for help, 2 when enraged). */
   phase?: number;
   /** A friend's ship (their player id): placed by the network, never steered here. */
@@ -179,7 +181,7 @@ export type SimEvent =
   | { k: "impact"; x: number; y: number; z: number; fire: boolean }
   | { k: "explosion"; x: number; z: number; radius: number }
   | { k: "walkerHit"; x: number; y: number; z: number; damage: number }
-  | { k: "walkerDown"; x: number; z: number; kind: WalkerKind; bounty: number; gold: number; island: number }
+  | { k: "walkerDown"; x: number; z: number; kind: WalkerKind; bounty: number; gold: number; island: number; who?: string }
   | { k: "heroHit"; damage: number }
   | { k: "heroDown" }
   | { k: "drowning" }
@@ -213,6 +215,8 @@ export type SimEvent =
   | { k: "eruption"; x: number; z: number }
   | { k: "monster"; what: "surface" | "lash" | "slain"; x: number; z: number; kind: MonsterKindId }
   | { k: "gust" }
+  | { k: "skarn" }
+  | { k: "coveFreed" }
   | { k: "rogueWave"; x: number; z: number; lost: boolean }
   | { k: "bossAppears" }
   | { k: "bossPhase"; phase: number }
@@ -859,6 +863,22 @@ export class Sim {
       b.stats = { ...b.stats, reload: b.stats.reload * 0.55, speed: b.stats.speed * 1.3 };
       this.events.push({ k: "bossPhase", phase: 2 });
     }
+  }
+
+  /**
+   * Skarn's lookout boat, just outside the cove's safe waters on your side:
+   * a small, weak pirate boat for your first broadsides.
+   */
+  spawnLookout() {
+    const p = this.player;
+    const a = Math.atan2(p.z - HAVEN.z, p.x - HAVEN.x) + 0.5;
+    const r = HAVEN_SAFE_RADIUS + 450;
+    const s = this.spawnNpc("pirate_brig", HAVEN.x + Math.cos(a) * r, HAVEN.z + Math.sin(a) * r);
+    s.lookout = true;
+    s.stats = { ...s.stats, hull: 80, cannonsPerSide: 1, damage: 4, speed: s.stats.speed * 0.6 };
+    s.hp = 80;
+    s.ai.angered = true;
+    return s;
   }
 
   /** Bring out the Cinderwake from the far side of the volcano. */

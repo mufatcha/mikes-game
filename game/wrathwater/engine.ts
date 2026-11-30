@@ -67,7 +67,7 @@ import { SeaRenderer, VR_SWING, type CameraView } from "./render";
 import { LEVER_IN, LEVER_LENGTH, LEVER_OUT, WHEEL_LOCK, helmLayout } from "./models";
 import { connectedPad, padDown } from "@/lib/gamepad";
 import { SAVE_KEY, writeSave, type SaveData } from "./save";
-import { AWAKEN_COOLDOWN, AWAKEN_TIME, Sim, type Side, type SimEvent } from "./sim";
+import { AWAKEN_COOLDOWN, AWAKEN_TIME, Sim, type Ship, type Side, type SimEvent } from "./sim";
 import {
   FORTRESS,
   FORTRESS_NAME,
@@ -95,16 +95,18 @@ const STEP = 1 / 60;
 /** The HUD's name for each kind of weather. */
 const WEATHER_NAMES: Record<WeatherKind, string> = { hurricane: "Hurricane", storm: "Storm", hail: "Hail", squall: "Squall", rain: "Rain", fog: "Fog", clear: "" };
 
+/** Quartermaster Bess, at your side through the tutorial: one line for each step. */
 const BESS_LINES = [
   "She's no beauty, but she floats. Let's get some wind in her.",
   "Easy on the wheel, now. Feel how she turns.",
-  "Mawgrave won't wait for us to be ready. Let's hear those guns.",
-  "Good. Back to the dock with you: there's work in town.",
-  "Stretch your legs, and keep that sword arm loose. There are bandits on every island.",
-  "The Shipwright can make this tub into something. Go on in.",
-  "Keep your kit in order. Skills, items, food: it's all in your pack.",
-  "Old Marla by the tavern always has work. Gold buys crew, and crew buys revenge.",
-  "That's all I can teach you here. Grow your name, get us a Brigantine, and we cross the Stormwall. Mawgrave's waiting.",
+  "That's Skarn's lookout boat. If it gets back to him, he'll know we're coming. Sink it.",
+  "No more lookout. Now: to the dock, and let's take our cove back.",
+  "Skarn's thugs are squeezing the shopkeepers. Show them whose cove this is.",
+  "The Shipwright's free of them. He'll fix this tub up for us now. Go on in.",
+  "Before we go for Skarn: check your kit. Skills, items, food, it's all in your pack.",
+  "There he is, outside the tavern: Skarn Vell, Mawgrave's tithe-collector. End it.",
+  "Blackwater Cove is ours! Old Marla by the tavern has work for us. Gold buys crew, and crew buys revenge.",
+  "We've a home port again. Grow your name, get us a Brigantine, and we cross the Stormwall. Mawgrave's waiting.",
 ];
 
 /** Story moments later on: what Bess says, and when. */
@@ -118,7 +120,7 @@ const STORY_BEATS: { id: string; when: (e: WrathwaterEngine) => boolean; line: s
 ];
 
 /** Steps in the tutorial, counting the "that's the basics" card at the end. */
-const TUTORIAL_STEPS = 9;
+const TUTORIAL_STEPS = 10;
 const MOUSE_SENSITIVITY = 0.0026;
 /** Thumbstick look speed, radians per second at full tilt. */
 const STICK_LOOK = 2.8;
@@ -598,7 +600,9 @@ export class WrathwaterEngine {
   // ---------------------------------------------------------------- the tutorial
 
   /** What the tutorial has seen you do. */
-  private tut = { steer: 0, walked: 0, attacked: false, visited: false, inventory: false, quest: false, doneAt: -1, lastX: 0, lastZ: 0 };
+  private tut = { steer: 0, walked: 0, attacked: false, visited: false, inventory: false, quest: false, doneAt: -1, lastX: 0, lastZ: 0, lookoutSunk: false };
+  /** Skarn's lookout boat, while the tutorial wants you to sink it. */
+  private lookout: Ship | null = null;
 
   /** The tutorial's hint for a step, in the words of whatever you're playing with. */
   private tutorialText(step: number) {
@@ -612,7 +616,9 @@ export class WrathwaterEngine {
         return pick("Steer with A and D.", "Steer with the left stick.", "Steer with the stick on the left.", "Grab the wheel with a grip and turn it.");
       case 2: {
         // Nobody can fire in Blackwater Cove's safe waters.
-        const out = this.sim.inHaven ? "Sail out past the safe waters (the dotted ring on your map), then fire a broadside: " : "Fire a broadside: ";
+        const out = this.sim.inHaven
+          ? "Skarn's lookout boat (the red dot on your map) is just outside the safe waters. Sail out to it and sink it with broadsides: "
+          : "Sink Skarn's lookout boat (red on your map) with broadsides: ";
         return out + pick("Q fires left, E fires right.", "LB fires left, RB fires right.", "tap Port or Starbd.", "poke the PORT or STARBOARD cannon button.");
       }
       case 3:
@@ -622,8 +628,16 @@ export class WrathwaterEngine {
           "Sail back to the Blackwater Cove dock, slow down, and tap Ashore.",
           "Sail back to the Blackwater Cove dock, slow down, and press A to go ashore.",
         );
-      case 4:
-        return pick("Walk with WASD and attack with a left click.", "Walk with the left stick and attack with RT.", "Walk with the stick and tap Attack.", "Walk with the left stick and swing your sword for real.");
+      case 4: {
+        const left = this.sim.shore.thugsLeft;
+        const n = left ? ` (${left} left)` : "";
+        return pick(
+          `Beat Skarn's thugs by the shop doors${n}: walk with WASD, attack with a left click.`,
+          `Beat Skarn's thugs by the shop doors${n}: walk with the left stick, attack with RT.`,
+          `Beat Skarn's thugs by the shop doors${n}: walk with the stick, tap Attack.`,
+          `Beat Skarn's thugs by the shop doors${n}: walk with the left stick and swing your sword for real.`,
+        );
+      }
       case 5:
         return pick("Walk up to the Shipwright's door and tap E to go in.", "Walk up to the Shipwright's door and press A to go in.", "Walk up to the Shipwright's door and tap Use.", "Walk up to the Shipwright's door and squeeze the right grip to walk in.");
       case 6:
@@ -634,9 +648,11 @@ export class WrathwaterEngine {
           "Reach over your shoulder and squeeze a grip to grab your backpack.",
         );
       case 7:
+        return "Go to the tavern and defeat Skarn Vell (and his two bodyguards). Take Blackwater Cove back!";
+      case 8:
         return `Find ${name} by the tavern (the glowing !) and talk to them for a job.`;
       default:
-        return "That's the basics! Board your ship and sail out: find treasure, level up, and make your name on the sea. Good luck, Captain.";
+        return "Blackwater Cove is yours: your safe harbor, where your ship is repaired for free. Board your ship and sail out: find treasure, level up, and make your name on the sea. Good luck, Captain.";
     }
   }
 
@@ -648,6 +664,8 @@ export class WrathwaterEngine {
 
   skipTutorial() {
     this.sim.save.tutorial = -1;
+    // Skipping the story chapter: the cove's taken back off-screen.
+    this.sim.save.coveFreed = true;
     this.save();
     this.pushHud();
   }
@@ -665,15 +683,22 @@ export class WrathwaterEngine {
       if (h.swing < 0.2) t.attacked = true;
     }
     if (sim.mode === "ship" && Math.abs(sim.player.rudder) > 0.5) t.steer += dt;
-    const p = sim.player;
+    // Skarn's lookout boat waits outside the cove until you sink it (it comes back if it drifts off).
+    if (s.tutorial === 2 && !s.coveFreed && sim.mode === "ship") {
+      const lo = this.lookout;
+      if (!lo || (!sim.ships.includes(lo) && !t.lookoutSunk)) this.lookout = sim.spawnLookout();
+      else if (lo.sinking >= 0 || lo.surrendered) t.lookoutSunk = lo.hitByPlayer || t.lookoutSunk || lo.surrendered === true;
+    }
+    const thugsCleared = sim.mode === "foot" && !!sim.shore.hero && !!ISLANDS[sim.shore.hero.island]?.haven && sim.shore.thugsLeft === 0;
     const done = [
       this.sails > 0,
       t.steer > 0.6,
-      p.reload[1] > 0 || p.reload[-1] > 0,
+      s.coveFreed || t.lookoutSunk,
       sim.mode === "foot",
-      t.walked > 40 && t.attacked,
+      s.coveFreed || (thugsCleared && t.attacked),
       t.visited || !!sim.shore.inside,
       t.inventory || !!this.packHand,
+      s.coveFreed,
       t.quest || !!s.quest,
     ];
     if (s.tutorial < done.length) {
@@ -2327,6 +2352,16 @@ export class WrathwaterEngine {
         if (e.kind === "hail" || e.kind === "squall") this.audio.thunder(0.6);
         break;
       }
+      case "skarn":
+        this.audio.alarm();
+        this.notice("Skarn Vell kicks open the tavern door: \"So you're the one breaking my boys. Mawgrave pays me to keep this cove, and I'm keeping it.\"", "danger");
+        break;
+      case "coveFreed":
+        this.audio.fanfare();
+        this.notice("Skarn Vell is beaten! Blackwater Cove is free, and it's YOURS: your flag flies over it now. The townsfolk pay you 500 gold of Skarn's tithe back.", "bounty");
+        this.gainXp(200);
+        this.save();
+        break;
       case "gust":
         this.audio.thunder(0.25);
         break;
@@ -2422,7 +2457,7 @@ export class WrathwaterEngine {
           this.audio.thud(1);
         } else {
           this.audio.fanfare();
-          this.notice(`You slew ${k.name.startsWith("The ") ? k.name.charAt(0).toLowerCase() + k.name.slice(1) : `a ${k.name}`}! +${k.bounty.toLocaleString("en-US")} bounty and ${k.gold.toLocaleString("en-US")} gold.`, "bounty");
+          this.notice(`You slew ${k.name.startsWith("The ") ? k.name.charAt(0).toLowerCase() + k.name.slice(1) : k.name}! +${k.bounty.toLocaleString("en-US")} bounty and ${k.gold.toLocaleString("en-US")} gold.`, "bounty");
           this.gainXp(k.xp);
         }
         break;
@@ -2564,7 +2599,7 @@ export class WrathwaterEngine {
       case "walkerDown":
         if (e.bounty) this.gainXp(e.kind === "captain" ? 60 : e.kind === "marine" ? 20 : 15);
         if (e.kind === "bandit" && this.sim.save.quest?.kind === "bandits" && this.sim.save.quest.island === e.island) this.questStep();
-        if (e.bounty) this.notice(`Defeated a ${e.kind === "bandit" ? "bandit" : e.kind === "captain" ? "Marine captain" : "Marine"} · +${shortBerries(e.bounty)}${e.gold ? ` · +${e.gold} gold` : ""}`, "bounty");
+        if (e.bounty) this.notice(`Defeated ${e.who ?? (e.kind === "bandit" ? "a bandit" : e.kind === "captain" ? "a Marine captain" : "a Marine")} · +${shortBerries(e.bounty)}${e.gold ? ` · +${e.gold} gold` : ""}`, "bounty");
         break;
       case "heroHit":
         this.audio.thud(0.5);

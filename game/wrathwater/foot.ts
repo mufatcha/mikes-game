@@ -50,7 +50,14 @@ export interface Walker {
   /** A friend's pirate (their player id): placed by the network. */
   remote?: string;
   label?: string;
+  /** One of Skarn Vell's thugs, shaking down Blackwater Cove (until you take it back). */
+  thug?: boolean;
+  /** Skarn Vell himself, Mawgrave's tithe-collector, at the tavern. */
+  skarn?: boolean;
 }
+
+/** How tough Skarn is: a proper fight for a new captain, but no Vault Warden. */
+const SKARN_HP = 300;
 
 export interface Shot {
   x: number;
@@ -242,6 +249,7 @@ export class Shore {
 
   step(dt: number) {
     this.populate();
+    this.summonSkarn();
     const h = this.hero;
     if (h && h.dead < 0) this.moveHero(h, dt);
     for (const w of this.walkers) {
@@ -636,6 +644,13 @@ export class Shore {
     if (t.hp > 0) return;
     t.hp = 0;
     t.dead = 0;
+    // Skarn falls (to you or your crew): Blackwater Cove is free, and yours.
+    if (t.skarn && !this.sim.save.coveFreed) {
+      this.sim.save.coveFreed = true;
+      this.sim.save.gold += 500;
+      for (const w of this.walkers) if (w.thug && w.dead < 0) w.thug = false;
+      this.sim.events.push({ k: "coveFreed" });
+    }
     if (!byHero) return;
     // A Vault Warden drops their key.
     if (t.warden && !this.sim.save.vaultKeys.includes(t.island)) {
@@ -645,7 +660,7 @@ export class Shore {
     const bounty = t.kind === "captain" ? 12_000_000 : t.kind === "marine" ? 2_000_000 : 1_000_000;
     const gold = outlaw(t.kind) ? randInt(15, 40) : randInt(5, 20);
     this.sim.addBounty(bounty, gold, outlaw(t.kind) ? 0 : 0.35);
-    this.sim.events.push({ k: "walkerDown", x: t.x, z: t.z, kind: t.kind, bounty, gold, island: t.island });
+    this.sim.events.push({ k: "walkerDown", x: t.x, z: t.z, kind: t.kind, bounty, gold, island: t.island, who: t.skarn ? "Skarn Vell" : t.thug ? "one of Skarn's thugs" : undefined });
   }
 
   private hurtHero(h: Walker, amount: number, from: Walker | null) {
@@ -1141,6 +1156,16 @@ export class Shore {
           const b = isl.buildings[0];
           this.walkers.push(this.makeWalker("captain", isl.index, b.door.x, b.door.z, "cutlass"));
         }
+        // Before you take it back, Skarn's thugs lean on the shops of Blackwater Cove.
+        if (isl.haven && !this.sim.save.coveFreed && this.sim.save.tutorial <= 4) {
+          const doors = isl.buildings.slice(0, 4);
+          doors.forEach((b, i) => {
+            const a = b.facing + (i % 2 ? 0.5 : -0.5);
+            const w = this.makeWalker("bandit", isl.index, b.door.x + Math.cos(a) * 26, b.door.z + Math.sin(a) * 26, i === 3 ? "flintlock" : "cutlass");
+            w.thug = true;
+            this.walkers.push(w);
+          });
+        }
         for (const b of isl.bandits) {
           const tribe = isl.kind === "tribe";
           this.walkers.push(this.makeWalker(tribe ? "tribal" : "bandit", isl.index, b.x, b.z, tribe ? (Math.random() < 0.5 ? "axe" : "rapier") : Math.random() < 0.3 ? "flintlock" : "cutlass"));
@@ -1150,6 +1175,33 @@ export class Shore {
         this.walkers = this.walkers.filter((w) => w.island !== isl.index);
       }
     }
+  }
+
+  /** Living thugs of Skarn's in Blackwater Cove (when it's loaded). */
+  get thugsLeft() {
+    return this.walkers.filter((w) => w.thug && w.dead < 0).length;
+  }
+
+  /** Skarn steps out of the tavern once you've dealt with his thugs and come for him. */
+  private summonSkarn() {
+    const s = this.sim.save;
+    const h = this.hero;
+    if (s.coveFreed || s.tutorial < 7 || !h || !ISLANDS[h.island]?.haven) return;
+    if (this.walkers.some((w) => w.skarn)) return;
+    const isl = ISLANDS[h.island];
+    const tavern = isl.buildings.find((b) => b.kind === "tavern") ?? isl.buildings[0];
+    const x = tavern.door.x + Math.cos(tavern.facing) * 30;
+    const z = tavern.door.z + Math.sin(tavern.facing) * 30;
+    const w = this.makeWalker("bandit", isl.index, x, z, "cutlass");
+    w.skarn = true;
+    w.hp = w.maxHp = SKARN_HP;
+    this.walkers.push(w);
+    for (let i = 0; i < 2; i++) {
+      const g = this.makeWalker("bandit", isl.index, x + (i ? 18 : -18), z + 10, i ? "flintlock" : "cutlass");
+      g.thug = true;
+      this.walkers.push(g);
+    }
+    this.sim.events.push({ k: "skarn" });
   }
 
   private think(w: Walker, h: Walker, dt: number) {

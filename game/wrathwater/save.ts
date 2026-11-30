@@ -98,6 +98,8 @@ export interface SaveData {
   mutations: MutationId[];
   /** You've tamed a monkey. */
   pet: boolean;
+  /** You've beaten Skarn Vell and taken Blackwater Cove back from Mawgrave's men. */
+  coveFreed: boolean;
 }
 
 export const SAVE_KEY = "ww.save.v1";
@@ -153,6 +155,7 @@ export function newSave(captain: string): SaveData {
     mutagens: 0,
     mutations: [],
     pet: false,
+    coveFreed: false,
   };
 }
 
@@ -218,6 +221,7 @@ export function loadSave(): SaveData | null {
       mutagens: Math.max(0, Math.floor(Number(s.mutagens) || 0)),
       mutations: Array.isArray(s.mutations) ? MUTATION_IDS.filter((m) => (s.mutations as string[]).includes(m)) : [],
       pet: s.pet === true,
+      coveFreed: s.coveFreed ?? true,
     };
   } catch {
     return null;
