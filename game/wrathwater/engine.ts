@@ -358,6 +358,13 @@ export class WrathwaterEngine {
     const sim = this.sim;
     const p = sim.player;
     if (sim.boss && Math.hypot(sim.boss.x - p.x, sim.boss.z - p.z) < 2500) return "boss";
+    // A hard or deadly sea monster up beside you, or Skarn Vell in a fight: boss music too.
+    const bigMonster = sim.hazards.monsters.some((m) => {
+      const k = MONSTER_KINDS[m.kind];
+      return (k.tier === "hard" || k.tier === "deadly") && m.state !== "dead" && m.rise > 0.3 && Math.hypot(m.x - p.x, m.z - p.z) < 1500;
+    });
+    if (bigMonster) return "boss";
+    if (sim.mode === "foot" && sim.shore.walkers.some((w) => w.skarn && w.dead < 0)) return "boss";
     const fighting =
       sim.ships.some((s) => s !== p && !s.escort && s.sinking < 0 && (s.ai.angered || s.ai.hunter || s.cls.id === "raider") && Math.hypot(s.x - p.x, s.z - p.z) < 1100) ||
       (sim.mode === "foot" && sim.shore.walkers.some((w) => w.dead < 0 && w.engaged !== undefined && sim.time - w.engaged < 4));
