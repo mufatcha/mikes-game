@@ -14,7 +14,7 @@ import {
   type WwSettings,
 } from "@/game/wrathwater/settings";
 
-type Tab = "graphics" | "controls" | "sound";
+type Tab = "graphics" | "controls" | "sound" | "vr";
 
 /**
  * Wrathwater's settings: graphics (a quality preset, or each option by
@@ -103,14 +103,14 @@ export default function WrathwaterSettings({ onClose }: { onClose: () => void })
       >
         <h2 className="font-serif text-3xl font-black uppercase tracking-wide">Settings</h2>
         <div className="mt-3 flex gap-2">
-          {(["graphics", "controls", "sound"] as const).map((t) => (
+          {(["graphics", "controls", "sound", "vr"] as const).map((t) => (
             <button
               key={t}
               type="button"
               onClick={() => setTab(t)}
               className={`rounded-lg px-4 py-2 text-sm font-bold capitalize ${tab === t ? "bg-red-800 text-white" : "bg-white/5 text-zinc-300 hover:bg-white/10"}`}
             >
-              {t}
+              {t === "vr" ? "VR" : t}
             </button>
           ))}
         </div>
@@ -204,6 +204,40 @@ export default function WrathwaterSettings({ onClose }: { onClose: () => void })
               ))}
             </div>
             <p className="mt-2 text-[11px] text-zinc-500">Controllers, touch and VR keep their own layouts (see How to play).</p>
+          </div>
+        )}
+
+        {tab === "vr" && (
+          <div className="mt-4">
+            <p className="text-xs font-bold uppercase tracking-widest text-red-300">Comfort</p>
+            <label className="flex items-center gap-3 py-1.5">
+              <span className="w-40 shrink-0 text-sm text-zinc-300">Turning</span>
+              {(["snap", "smooth"] as const).map((v) => (
+                <button key={v} type="button" onClick={() => update({ vrTurn: v })} className={`rounded-full px-3 py-1 text-xs font-bold capitalize ${s.vrTurn === v ? "bg-red-800 text-white" : "bg-white/10 text-zinc-400"}`}>
+                  {v}
+                </button>
+              ))}
+              <span className="text-[11px] text-zinc-500">Right stick. Snap turns in steps (easier on your stomach).</span>
+            </label>
+            <label className="flex items-center gap-3 py-1.5">
+              <span className="w-40 shrink-0 text-sm text-zinc-300">Moving</span>
+              {(["smooth", "teleport"] as const).map((v) => (
+                <button key={v} type="button" onClick={() => update({ vrMove: v })} className={`rounded-full px-3 py-1 text-xs font-bold capitalize ${s.vrMove === v ? "bg-red-800 text-white" : "bg-white/10 text-zinc-400"}`}>
+                  {v}
+                </button>
+              ))}
+              <span className="text-[11px] text-zinc-500">Teleport: push the left stick forward to aim, let go to jump there.</span>
+            </label>
+            {toggle("Vignette when moving", s.vrVignette, (v) => update({ vrVignette: v }), "Darkens the edges of your view while you move or turn.")}
+            {toggle("Deck rolls with the waves", s.vrRoll, (v) => update({ vrRoll: v }), "Feel the sea. Turn it off if it makes you queasy.")}
+            <p className="mt-3 text-xs font-bold uppercase tracking-widest text-red-300">In VR</p>
+            <ul className="mt-1 list-disc space-y-0.5 pl-5 text-[12px] text-zinc-400">
+              <li>At the wheel: grab it with a grip and turn it; pull the sail levers; poke the cannon buttons. A leaves the wheel.</li>
+              <li>On deck: walk with the left stick. Reach over a rail and pull the right trigger to fire that side&apos;s cannon by hand.</li>
+              <li>Grab the rigging at the main mast with a grip and pull yourself up hand over hand to the crow&apos;s nest.</li>
+              <li>Click the right stick for your spyglass (left hand): hold it up and look through it.</li>
+              <li>Your map is on your left arm; reach over your shoulder and squeeze a grip for your backpack.</li>
+            </ul>
           </div>
         )}
 

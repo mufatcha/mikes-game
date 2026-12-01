@@ -105,6 +105,11 @@ export interface WwSettings {
   shadows: boolean;
   /** Realistic graphics: surface detail (wood grain, stone, weathering), ambient occlusion, finer water and a film grade. */
   realistic: boolean;
+  /** VR comfort: snap or smooth turning, walking or teleporting, a dark vignette while moving, and the deck rolling with the waves. */
+  vrTurn: "snap" | "smooth";
+  vrMove: "smooth" | "teleport";
+  vrVignette: boolean;
+  vrRoll: boolean;
   showFps: boolean;
   sensitivity: number;
   invertY: boolean;
@@ -137,6 +142,10 @@ export function defaultSettings(): WwSettings {
     ...PRESETS[quality],
     fov: 72,
     realistic: false,
+    vrTurn: "snap",
+    vrMove: "smooth",
+    vrVignette: true,
+    vrRoll: true,
     showFps: false,
     sensitivity: 1,
     invertY: false,
@@ -174,6 +183,10 @@ export function loadSettings(): WwSettings {
       bloom: s.bloom ?? d.bloom,
       shadows: s.shadows ?? d.shadows,
       realistic: s.realistic === true,
+      vrTurn: s.vrTurn === "smooth" ? "smooth" : "snap",
+      vrMove: s.vrMove === "teleport" ? "teleport" : "smooth",
+      vrVignette: s.vrVignette ?? d.vrVignette,
+      vrRoll: s.vrRoll ?? d.vrRoll,
       showFps: s.showFps ?? d.showFps,
       sensitivity: clamp(s.sensitivity, 0.2, 3, d.sensitivity),
       invertY: !!s.invertY,

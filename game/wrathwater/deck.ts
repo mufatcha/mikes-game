@@ -25,6 +25,9 @@ export interface DeckWalker {
   moving: boolean;
   /** On the gangplank: 0 at the ship, 1 on the beach (null when on deck). */
   plank: number | null;
+  /** Up the main mast's rigging: how high above the deck (0 = on deck), and whether you're climbing. */
+  climb?: number;
+  climbing?: boolean;
 }
 
 export interface Plank {
@@ -62,7 +65,46 @@ export class Deck {
       stairs: { from: -L * 0.28, to: -L * 0.16, inner: B * 0.12 },
       wheel: { x: -L * 0.42 + 7.5, z: B * 0.05 },
       stand: { x: -L * 0.42, z: B * 0.05 },
+      mast: this.mainMast(),
     };
+  }
+
+  /** The main mast (the one with the crow's nest): where it stands, and how high the nest is above the deck. */
+  private mainMast() {
+    const { length: L, masts } = this.sim.player.cls;
+    const along = masts === 3 ? 0 : masts === 1 ? 0.05 : 0.2;
+    const h = L * 0.88 * (masts === 2 ? 0.9 : 1);
+    return { x: L * along, nest: h * 0.78 + 1 };
+  }
+
+  /** Up in the crow's nest: you can see much farther. */
+  get inNest() {
+    const w = this.walker;
+    return !!w && !!w.climbing && (w.climb ?? 0) >= this.layout().mast.nest - 1;
+  }
+
+  /** Grab the rigging at the main mast and start climbing. */
+  startClimb() {
+    const w = this.walker;
+    if (!w) return;
+    const m = this.layout().mast;
+    w.climbing = true;
+    w.climb = Math.max(w.climb ?? 0, 0.5);
+    w.lx = m.x - 4;
+    w.lz = 0;
+  }
+
+  /** Climb by this much (up is positive): keys, or pulling yourself up hand over hand in VR. */
+  climbBy(d: number) {
+    const w = this.walker;
+    if (!w?.climbing) return;
+    const top = this.layout().mast.nest;
+    w.climb = Math.max(0, Math.min(top, (w.climb ?? 0) + d));
+    // Back down on the deck.
+    if (w.climb <= 0) {
+      w.climbing = false;
+      w.climb = 0;
+    }
   }
 
   /** Half the deck's width at this point along the ship (inside the bulwark). */
@@ -207,6 +249,11 @@ export class Deck {
       return;
     }
 
+    if (w.climbing) {
+      w.moving = false;
+      if (Math.abs(inp.climb) > 0.1) this.climbBy(inp.climb * 34 * dt);
+      return;
+    }
     if (!w.moving) return;
     w.heading = Math.atan2(mlz, mlx);
     const step = (nx: number, nz: number) => {
@@ -257,6 +304,12 @@ export class Deck {
     if (!w || this.sim.mode !== "ship") return null;
     const l = this.layout();
     if (w.plank !== null) return { key: "plank", label: "Walk down the gangplank (or press E to hop ashore)", run: () => this.hopAshore() };
+    if (w.climbing) {
+      return this.inNest
+        ? { key: "climb", label: "In the crow's nest: you can see much farther. S climbs down", run: () => this.climbBy(-1000) }
+        : { key: "climb", label: "Climbing the rigging: W up, S down (E lets go)", run: () => this.climbBy(-1000) };
+    }
+    if (Math.abs(w.lx - l.mast.x) < 14 && Math.abs(w.lz) < 12 && w.y < l.deck + 2) return { key: "climb", label: "Climb the rigging to the crow's nest", run: () => this.startClimb() };
     if (Math.hypot(w.lx - l.wheel.x, w.lz - l.wheel.z) < 12 && w.y > l.roof - 1 && !this.sim.puppet) return { key: "helm", label: "Take the wheel", run: () => this.takeHelm() };
     const pl = this.plank;
     if (pl && Math.abs(w.lx - pl.lx) < 12 && Math.sign(w.lz) === pl.side && Math.abs(w.lz) > this.halfWidth(w.lx) * 0.5 && w.y < l.deck + 2) {

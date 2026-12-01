@@ -80,6 +80,24 @@ export class SeaAudio {
     this.setAmbience(this.ambienceLevel);
   }
 
+  /** Where the sounds being played right now come from: -1 hard left .. 1 hard right (the engine sets it around each one). */
+  private pan = 0;
+
+  setPan(p: number) {
+    this.pan = Math.max(-1, Math.min(1, p));
+  }
+
+  /** Where a sound goes: through a stereo panner when it comes from one side. */
+  private dest(): AudioNode {
+    const base = this.sfx ?? this.master!;
+    const ctx = this.ctx;
+    if (!ctx || Math.abs(this.pan) < 0.05 || !ctx.createStereoPanner) return base;
+    const p = ctx.createStereoPanner();
+    p.pan.value = this.pan;
+    p.connect(base);
+    return p;
+  }
+
   private burst(volume: number, freq: number, q: number, duration: number, delay = 0) {
     const ctx = this.ctx;
     if (!ctx || !this.master || !this.noise || volume < 0.01) return;
@@ -93,7 +111,7 @@ export class SeaAudio {
     const g = ctx.createGain();
     g.gain.setValueAtTime(volume, t);
     g.gain.exponentialRampToValueAtTime(0.001, t + duration);
-    src.connect(f).connect(g).connect(this.sfx ?? this.master);
+    src.connect(f).connect(g).connect(this.dest());
     src.start(t, Math.random(), duration + 0.05);
   }
 
@@ -108,7 +126,7 @@ export class SeaAudio {
     const g = ctx.createGain();
     g.gain.setValueAtTime(volume, t);
     g.gain.exponentialRampToValueAtTime(0.001, t + duration);
-    o.connect(g).connect(this.sfx ?? this.master);
+    o.connect(g).connect(this.dest());
     o.start(t);
     o.stop(t + duration + 0.02);
   }

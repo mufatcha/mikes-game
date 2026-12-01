@@ -477,6 +477,152 @@ export class SeaRenderer {
   private rig = new THREE.Group();
   private vrHands: { left: THREE.Group | null; right: THREE.Group | null } = { left: null, right: null };
   private vrGrips: { left: THREE.Group | null; right: THREE.Group | null } = { left: null, right: null };
+  // ---- VR immersion: comfort vignette, teleport marker, spyglass, your own body, spray on your view, the deck's roll.
+  private vrRollOn = true;
+  private vignette: THREE.Mesh | null = null;
+  private vignetteAmount = 0;
+  private teleportMark: THREE.Mesh | null = null;
+  private spy: { tube: THREE.Group; cam: THREE.PerspectiveCamera; rt: THREE.WebGLRenderTarget } | null = null;
+  private spyOn = false;
+  private vrBody: ReturnType<typeof buildPerson> | null = null;
+  private lens: THREE.Mesh | null = null;
+  /** How wet your view is (spray from a wave or a hit), fading. */
+  private wet = 0;
+
+  /** VR comfort, each frame: how strongly to darken the edges (moving or turning), and where a teleport would land. */
+  setVrComfort(amount: number, teleportAt: { x: number; y: number; z: number } | null) {
+    this.vignetteAmount += (amount - this.vignetteAmount) * 0.2;
+    if (this.vignette) {
+      (this.vignette.material as THREE.ShaderMaterial).uniforms.uAmount.value = this.vignetteAmount;
+      this.vignette.visible = this.vignetteAmount > 0.02 && this.renderer.xr.isPresenting;
+    }
+    if (!this.teleportMark) {
+      this.teleportMark = new THREE.Mesh(new THREE.RingGeometry(4, 6, 32), new THREE.MeshBasicMaterial({ color: "#67e8f9", transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false }));
+      this.teleportMark.rotation.x = -Math.PI / 2;
+      this.scene.add(this.teleportMark);
+    }
+    this.teleportMark.visible = !!teleportAt;
+    if (teleportAt) this.teleportMark.position.set(teleportAt.x, teleportAt.y + 0.5, teleportAt.z);
+  }
+
+  /** VR: the spyglass in your left hand (it shows a magnified view of where it points). */
+  showSpyglass(on: boolean) {
+    this.spyOn = on;
+    if (on && !this.spy && this.vrGrips.left) {
+      const tube = new THREE.Group();
+      const brass = new THREE.MeshStandardMaterial({ color: "#b8860b", metalness: 0.9, roughness: 0.3 });
+      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.03, 0.34, 16), brass);
+      body.rotation.x = Math.PI / 2;
+      body.position.z = -0.12;
+      const leather = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.1, 16), new THREE.MeshStandardMaterial({ color: "#4a2c17", roughness: 0.8 }));
+      leather.rotation.x = Math.PI / 2;
+      leather.position.z = -0.05;
+      const rt = new THREE.WebGLRenderTarget(384, 384);
+      const lens = new THREE.Mesh(new THREE.CircleGeometry(0.028, 24), new THREE.MeshBasicMaterial({ map: rt.texture }));
+      lens.position.z = 0.051;
+      tube.add(body, leather, lens);
+      this.vrGrips.left.add(tube);
+      const cam = new THREE.PerspectiveCamera(9, 1, 2, 9000);
+      this.spy = { tube, cam, rt };
+    }
+    if (this.spy) this.spy.tube.visible = on;
+  }
+
+  /** VR, each frame: your body under you, the spyglass's view, spray on your face. */
+  private updateVrExtras(sim: Sim, dt: number) {
+    // The magnified view down the spyglass.
+    if (this.spy && this.spyOn) {
+      const { tube, cam, rt } = this.spy;
+      tube.updateMatrixWorld(true);
+      const end = tube.localToWorld(new THREE.Vector3(0, 0, -0.3));
+      const ahead = tube.localToWorld(new THREE.Vector3(0, 0, -1.3));
+      cam.position.copy(end);
+      cam.lookAt(ahead);
+      cam.far = this.camera.far * 3;
+      cam.updateProjectionMatrix();
+      const xr = this.renderer.xr.enabled;
+      tube.visible = false;
+      this.renderer.xr.enabled = false;
+      this.renderer.setRenderTarget(rt);
+      this.renderer.render(this.scene, cam);
+      this.renderer.setRenderTarget(null);
+      this.renderer.xr.enabled = xr;
+      tube.visible = true;
+    }
+    // Your own body, below your head (no head, so it never gets in the way), facing where you face.
+    if (!this.vrBody) {
+      this.vrBody = buildPerson("hero", lookFor(sim, { kind: "hero" }));
+      this.vrBody.armL.visible = false;
+      this.vrBody.armR.visible = false;
+      this.vrBody.body.traverse((o) => {
+        if ((o as THREE.Mesh).isMesh && o.position.y > 14.5) o.visible = false;
+      });
+      this.scene.add(this.vrBody.group);
+    }
+    const head = this.camera.getWorldPosition(new THREE.Vector3());
+    const yaw = this.vrHeadYaw() ?? 0;
+    this.vrBody.group.position.set(head.x - Math.cos(yaw) * 2.5, this.rig.position.y, head.z - Math.sin(yaw) * 2.5);
+    this.vrBody.group.rotation.set(0, -yaw, 0);
+    // Spray and rain on your view.
+    const hz = sim.hazards;
+    const raining = hz.weather === "rain" || hz.weather === "storm" || hz.weather === "hurricane" || hz.weather === "squall" ? hz.weatherAmount : 0;
+    this.wet = Math.max(raining * 0.45, this.wet - dt * 0.35);
+    if (this.lens) {
+      this.lens.visible = this.wet > 0.02;
+      (this.lens.material as THREE.MeshBasicMaterial).opacity = Math.min(0.85, this.wet);
+    }
+  }
+
+  /** Spray across your view (a wave over the bow, a hit close by). */
+  splashView(amount: number) {
+    this.wet = Math.min(1, Math.max(this.wet, amount));
+  }
+
+  /** The vignette and the droplets on your view, attached to the camera (VR and first person). */
+  private makeViewOverlays() {
+    const vg = new THREE.Mesh(
+      new THREE.PlaneGeometry(2.4, 2.4),
+      new THREE.ShaderMaterial({
+        uniforms: { uAmount: { value: 0 } },
+        transparent: true,
+        depthTest: false,
+        depthWrite: false,
+        vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+        fragmentShader: `uniform float uAmount; varying vec2 vUv; void main() { float r = length(vUv - 0.5) * 2.0; gl_FragColor = vec4(0.0, 0.0, 0.0, smoothstep(0.55 - 0.25 * uAmount, 0.95 - 0.3 * uAmount, r) * uAmount); }`,
+      }),
+    );
+    vg.position.z = -0.4;
+    vg.renderOrder = 999;
+    vg.visible = false;
+    this.camera.add(vg);
+    this.vignette = vg;
+    // Droplets: a canvas of little lenses of water.
+    const c = document.createElement("canvas");
+    c.width = c.height = 512;
+    const g = c.getContext("2d")!;
+    for (let i = 0; i < 160; i++) {
+      const x = Math.random() * 512;
+      const y = Math.random() * 512;
+      const r = 2 + Math.random() * Math.random() * 14;
+      const grad = g.createRadialGradient(x - r * 0.3, y - r * 0.3, 0, x, y, r);
+      grad.addColorStop(0, "rgba(255,255,255,0.55)");
+      grad.addColorStop(0.6, "rgba(200,220,235,0.18)");
+      grad.addColorStop(1, "rgba(120,150,170,0.05)");
+      g.fillStyle = grad;
+      g.beginPath();
+      g.ellipse(x, y, r * 0.8, r, 0, 0, Math.PI * 2);
+      g.fill();
+    }
+    const lens = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.6, 1.6),
+      new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, opacity: 0, depthTest: false, depthWrite: false }),
+    );
+    lens.position.z = -0.42;
+    lens.renderOrder = 998;
+    lens.visible = false;
+    this.camera.add(lens);
+    this.lens = lens;
+  }
   private vrSources: { left: XRInputSource | null; right: XRInputSource | null } = { left: null, right: null };
   private vrHud: { canvas: HTMLCanvasElement; tex: THREE.CanvasTexture; mesh: THREE.Mesh } | null = null;
   private firstPersonSails = false;
@@ -553,6 +699,7 @@ export class SeaRenderer {
     const ratio = Math.min(window.devicePixelRatio || 1, 2) * s.renderScale;
     this.renderer.setPixelRatio(Math.max(0.4, Math.min(3, ratio)));
     this.bloom.enabled = s.bloom;
+    this.vrRollOn = s.vrRoll;
     // Realistic graphics: surface detail, ambient occlusion, finer water, the film grade, and the best shadows.
     realism.uDetail.value = s.realistic ? 1 : 0;
     this.ao.enabled = s.realistic;
@@ -704,6 +851,7 @@ export class SeaRenderer {
     this.rig.add(this.camera);
     this.scene.add(this.rig);
     this.setupVr();
+    this.makeViewOverlays();
 
     this.composer = new EffectComposer(this.renderer);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
@@ -771,6 +919,7 @@ export class SeaRenderer {
       this.placeVrRig(sim, view);
       this.poseVrWeapon(sim, dt);
       this.placeAimMarker(sim, view);
+      this.updateVrExtras(sim, dt);
       // No bloom in VR: the headset draws each eye directly.
       this.renderer.render(this.scene, this.camera);
       return;
@@ -1048,6 +1197,17 @@ export class SeaRenderer {
     }
     this.rig.position.copy(feet);
     this.rig.rotation.set(0, -view.vrYaw - Math.PI / 2, 0);
+    // Aboard, the deck pitches and rolls under you with the waves (a comfort setting can turn this off).
+    const sv = sim.mode === "ship" ? this.ships.get(sim.player.id) : undefined;
+    if (sv && this.vrRollOn) {
+      this.rig.rotation.order = "YXZ";
+      // The ship's pitch and roll, turned into the rig's frame (which faces your view yaw).
+      const ry = this.rig.rotation.y + sim.player.heading;
+      const pitch = sv.group.rotation.z;
+      const roll = sv.group.rotation.x;
+      this.rig.rotation.x = (Math.cos(ry) * roll - Math.sin(ry) * pitch) * 0.6;
+      this.rig.rotation.z = (Math.sin(ry) * roll + Math.cos(ry) * pitch) * 0.6;
+    }
     this.rig.scale.setScalar(VR_SCALE);
     this.rig.updateMatrixWorld(true);
     this.camTarget.set(feet.x, feet.y, feet.z);
@@ -1669,7 +1829,7 @@ export class SeaRenderer {
     }
     let pos: THREE.Vector3;
     if (w.plank !== null && pl && top) pos = top.clone().lerp(new THREE.Vector3(pl.land.x, pl.land.y, pl.land.z), w.plank);
-    else pos = v.group.localToWorld(new THREE.Vector3(w.lx, w.y, w.lz));
+    else pos = v.group.localToWorld(new THREE.Vector3(w.lx, w.y + (w.climb ?? 0), w.lz));
     const heading = sim.player.heading + w.heading;
     this.deckState = { x: pos.x, y: pos.y, z: pos.z, moving: w.moving, swimming: false, heading };
     if (!this.deckHero) {

@@ -78,6 +78,8 @@ import {
   HAVEN_SAFE_RADIUS,
   ISLANDS,
   REACH_X,
+  groundHeight,
+  waveState,
   STORMWALL,
   WORLD_HALF,
   WORLD_MAX_X,
@@ -403,6 +405,40 @@ export class WrathwaterEngine {
   /** Voice chat with friends (off until you turn your microphone on). */
   readonly voice: VoiceChat | null;
   private worldTimer = 0;
+  /** VR: the spyglass is up; where a teleport would land; each hand's height while climbing; time to the next sea rumble. */
+  private spyglass = false;
+  private vrAim: { x: number; z: number } | null = null;
+  private vrClimbHand: Record<"left" | "right", number | null> = { left: null, right: null };
+  private vrRumble = 0;
+
+  /** VR: a rumble in both hands. */
+  private buzz(strength: number, ms: number) {
+    if (!this.renderer.inVr) return;
+    this.renderer.vrBuzz("left", strength, ms);
+    this.renderer.vrBuzz("right", strength, ms);
+  }
+
+  /** VR teleport walking: to that spot, if you can stand there. */
+  private teleport(x: number, z: number) {
+    const sim = this.sim;
+    if (sim.mode === "foot" && sim.shore.hero) {
+      const h = sim.shore.hero;
+      if (groundHeight(x, z) !== null && Math.hypot(x - h.x, z - h.z) < 120) {
+        h.x = x;
+        h.z = z;
+      }
+      return;
+    }
+    const w = sim.deck.walker;
+    if (!w || w.plank !== null || w.climbing) return;
+    const l = sim.deck.toLocal(x, z);
+    const lim = sim.deck.halfWidth(l.lx);
+    const lz = Math.max(-lim, Math.min(lim, l.lz));
+    // Only on the same level (the castle roof and the main deck are separate).
+    if (Math.abs(sim.deck.heightAt(l.lx, lz) - w.y) > 4 || l.lx < -sim.deck.layout().L * 0.46 || l.lx > sim.deck.layout().L * 0.44) return;
+    w.lx = l.lx;
+    w.lz = lz;
+  }
   /** Crew mode: you started the sea, so it's your ship and your world. */
   get isCaptain() {
     const l = this.friends;
@@ -1450,7 +1486,7 @@ export class WrathwaterEngine {
     this.last = now;
     if (raw > 0) this.fps += (1 / raw - this.fps) * 0.05;
     this.pollPad(dt);
-    this.pollVr();
+    this.pollVr(dt);
     this.updateHelm(dt);
     this.updateTutorial(dt);
     // Sailing with friends the sea never stops: menus just let go of the controls.
@@ -1592,6 +1628,7 @@ export class WrathwaterEngine {
       if (this.keyHeld("right")) side += 1;
       const c = Math.cos(this.footYaw);
       const s = Math.sin(this.footYaw);
+      inp.climb = this.sim.deck.walker?.climbing ? fwd : 0;
       inp.moveX = c * fwd - s * side;
       inp.moveZ = s * fwd + c * side;
       const len = Math.hypot(inp.moveX, inp.moveZ);
@@ -1881,13 +1918,16 @@ export class WrathwaterEngine {
    * or rob. Left grip: sprint. A: go ashore / board. B: Devil Fruit power.
    * X: switch Stretch move (or weapon). Y: awaken. ☰: pause.
    */
-  private pollVr() {
-    if (!this.renderer.inVr) return;
+  private pollVr(dt = 1 / 72) {
+    if (!this.renderer.inVr) {
+      this.renderer.setVrComfort(0, null);
+      return;
+    }
     const L = this.renderer.vrHand("left");
     const R = this.renderer.vrHand("right");
     const head = this.renderer.vrHeadYaw() ?? this.footYaw;
     // Look where your head looks; aim where your right hand points.
-    if (this.sim.mode === "foot") this.footYaw = head;
+    if (this.walking) this.footYaw = head;
     else {
       let rel = head - this.sim.player.heading;
       while (rel > Math.PI) rel -= Math.PI * 2;
@@ -1905,18 +1945,32 @@ export class WrathwaterEngine {
     const lx = dz(lax[2]);
     const ly = dz(lax[3]);
     const rx = dz(rax[2]);
-    // Snap turn.
-    if (Math.abs(rx) > 0.7 && !this.vrSnapped) {
+    // Turning: snap (30 degrees a flick) or smooth, as set in Settings.
+    let turning = 0;
+    if (this.settings.vrTurn === "smooth") {
+      if (rx) {
+        this.vrTurn += rx * 2.2 * dt;
+        turning = Math.abs(rx);
+      }
+    } else if (Math.abs(rx) > 0.7 && !this.vrSnapped) {
       this.vrTurn += Math.sign(rx) * (Math.PI / 6);
       this.vrSnapped = true;
     } else if (Math.abs(rx) < 0.3) this.vrSnapped = false;
+    // The spyglass: click the right stick to put it to your eye (in your left hand), again to put it away.
+    if (pressed("right", 3)) {
+      this.spyglass = !this.spyglass;
+      this.renderer.vrBuzz("left", 0.3, 30);
+    }
+    this.renderer.showSpyglass(this.spyglass);
+    let teleportAt: { x: number; y: number; z: number } | null = null;
     const menu = lb.slice(6).some((b) => b.pressed);
     if (menu && !this.vrPrev.left.slice(6).some(Boolean)) {
       this.exitVr();
       this.press("pause");
     }
     if (!this.paused) {
-      const foot = this.sim.mode === "foot";
+      const foot = this.walking;
+      const deck = this.sim.deck;
       // Your backpack: reach back over your shoulder and squeeze a grip to pull it out; let go to put it away.
       for (const hand of ["left", "right"] as const) {
         if (!this.packHand && pressed(hand, 1) && this.renderer.vrHandAtBack(hand)) {
@@ -1947,8 +2001,60 @@ export class WrathwaterEngine {
       const rightBusy = (pointer === "right" && !!pointed) || this.packHand === "right" || !!inside;
       const leftBusy = (pointer === "left" && !!pointed) || this.packHand === "left";
       if (foot) {
-        // Walk relative to where you're looking.
+        // Walk relative to where you're looking (or, teleporting, push the stick forward to aim and let go to jump there).
         this.padMove = { x: lx, y: -ly };
+        if (this.settings.vrMove === "teleport") {
+          this.padMove = { x: 0, y: 0 };
+          const me = this.sim.mode === "foot" ? this.sim.shore.hero : null;
+          const from = me ?? deck.walkerWorld();
+          if (from && ly < -0.6) {
+            const reach = 25 + 45 * Math.min(1, -ly);
+            this.vrAim = { x: from.x + Math.cos(head) * reach, z: from.z + Math.sin(head) * reach };
+          } else if (this.vrAim && ly > -0.3) {
+            this.teleport(this.vrAim.x, this.vrAim.z);
+            this.vrAim = null;
+            this.renderer.vrBuzz("left", 0.3, 40);
+          }
+          if (this.vrAim) teleportAt = { ...this.vrAim, y: (this.sim.mode === "foot" ? groundHeight(this.vrAim.x, this.vrAim.z) : null) ?? (me?.y ?? 0) };
+        }
+        const moving = Math.hypot(this.padMove.x, this.padMove.y);
+        // Climbing the rigging: grab it with a grip near the main mast, then pull yourself up hand over hand (or use the stick).
+        if (deck.walker && this.sim.mode === "ship") {
+          for (const hand of ["left", "right"] as const) {
+            const at = this.renderer.vrHandOnShip(hand, this.sim);
+            const held = on(hand === "left" ? lb : rb, 1);
+            const mast = deck.layout().mast;
+            if (at && held && Math.hypot(at.x - mast.x, at.z) < 12) {
+              if (!deck.walker.climbing) {
+                deck.startClimb();
+                this.renderer.vrBuzz(hand, 0.4, 40);
+              }
+              const prev = this.vrClimbHand[hand];
+              if (prev !== null) deck.climbBy(prev - at.y);
+              this.vrClimbHand[hand] = at.y;
+            } else this.vrClimbHand[hand] = null;
+          }
+          if (deck.walker.climbing) {
+            this.sim.input.climb = -ly;
+            this.padMove = { x: 0, y: 0 };
+          }
+          // Fire a cannon by hand: reach over a rail on the main deck and pull the trigger (the lanyard).
+          const at = this.renderer.vrHandOnShip("right", this.sim);
+          if (at && pressed("right", 0) && !deck.walker.climbing) {
+            const l = deck.layout();
+            if (Math.abs(at.z) > deck.halfWidth(at.x) * 0.6 && at.x > l.castle && at.x < l.L * 0.38 && at.y < l.deck + 22) {
+              const side = at.z > 0 ? 1 : -1;
+              if (this.sim.player.reload[side] <= 0) {
+                if (this.sim.orderFire) this.sim.orderFire(side);
+                else this.sim.input.fire = side;
+                this.renderer.vrBuzz("right", 1, 160);
+                this.renderer.vrBuzz("left", 0.6, 120);
+              } else this.renderer.vrBuzz("right", 0.1, 20);
+            }
+          }
+        }
+        // Comfort: darken the edges while you move or turn.
+        this.renderer.setVrComfort(this.settings.vrVignette ? Math.min(1, moving + turning) : 0, teleportAt);
         this.padHeld = {
           attack: on(rb, 0) && !rightBusy,
           aim: on(lb, 0) && !leftBusy,
@@ -1975,8 +2081,16 @@ export class WrathwaterEngine {
         this.padHeld = { ...NO_HELD };
         this.vrHelm(on(lb, 1) && this.packHand !== "left", on(rb, 1) && this.packHand !== "right");
         if (pressed("right", 0) && !rightBusy) this.press("fireLook");
+        this.renderer.setVrComfort(this.settings.vrVignette ? Math.min(1, turning) : 0, null);
       }
-      if (pressed("right", 1) && foot && this.packHand !== "right") this.press("interact");
+      // The sea under you: a low rumble in rough weather.
+      this.vrRumble -= dt;
+      if (this.vrRumble <= 0 && this.sim.mode === "ship") {
+        this.vrRumble = 0.6;
+        const rough = Math.max(0, waveState.scale - 1.2);
+        if (rough > 0.05) for (const h of ["left", "right"] as const) this.renderer.vrBuzz(h, Math.min(0.5, rough * 0.25), 120);
+      }
+      if (pressed("right", 1) && foot && this.packHand !== "right" && !deck.walker?.climbing) this.press("interact");
       if (pressed("right", 4)) this.press("board");
       if (pressed("right", 5)) this.press("power");
       if (pressed("left", 4)) this.press("switchMove");
@@ -2175,7 +2289,7 @@ export class WrathwaterEngine {
     const onDeck = sim.mode === "ship" ? sim.deck.walker : null;
     const deckAt = onDeck ? sim.deck.walkerWorld() : null;
     const pl = sim.deck.plank;
-    const deckY = onDeck ? (onDeck.plank !== null && pl ? onDeck.y + (pl.land.y - onDeck.y) * onDeck.plank : onDeck.y) : 0;
+    const deckY = onDeck ? (onDeck.plank !== null && pl ? onDeck.y + (pl.land.y - onDeck.y) * onDeck.plank : onDeck.y + (onDeck.climb ?? 0)) : 0;
     const h =
       sim.mode === "foot"
         ? sim.shore.hero
@@ -2365,6 +2479,20 @@ export class WrathwaterEngine {
     }
   }
 
+  /** Play a sound from where it happened: panned left or right of where you're looking. */
+  private soundAt(x: number, z: number, play: () => void) {
+    const me = this.sim.mode === "foot" && this.sim.shore.hero ? this.sim.shore.hero : (this.sim.deck.walkerWorld() ?? this.sim.player);
+    const dx = x - me.x;
+    const dz = z - me.z;
+    const d = Math.hypot(dx, dz);
+    // Right of the way you face is (-sin yaw, cos yaw); close sounds stay more central.
+    const yaw = this.camYaw;
+    const pan = d < 1 ? 0 : ((-Math.sin(yaw) * dx + Math.cos(yaw) * dz) / d) * Math.min(1, d / 120);
+    this.audio.setPan(pan * 0.85);
+    play();
+    this.audio.setPan(0);
+  }
+
   /** Send a chat line to everyone in your sea. */
   sendChat(text: string) {
     const t = text.trim().slice(0, CHAT_MAX);
@@ -2435,23 +2563,26 @@ export class WrathwaterEngine {
     const near = (x: number, z: number) => Math.max(0, 1 - Math.hypot(x - at.x, z - at.z) / 1800);
     switch (e.k) {
       case "fire":
-        this.audio.cannon(e.byPlayer ? 0.9 : near(e.x, e.z) * 0.8, e.count);
+        this.soundAt(e.x, e.z, () => this.audio.cannon(e.byPlayer ? 0.9 : near(e.x, e.z) * 0.8, e.count));
+        // Your own broadside kicks through the deck.
+        if (e.shipId === this.sim.player.id) this.buzz(0.6, 120);
         break;
       case "hit":
-        this.audio.hit(e.onPlayer || e.byPlayer ? 0.7 : near(e.x, e.z) * 0.5);
+        if (e.onPlayer) this.buzz(0.9, 140);
+        this.soundAt(e.x, e.z, () => this.audio.hit(e.onPlayer || e.byPlayer ? 0.7 : near(e.x, e.z) * 0.5));
         if (e.onPlayer) this.cb.onHurt();
         break;
       case "splash":
-        this.audio.splash(near(e.x, e.z) * 0.6);
+        this.soundAt(e.x, e.z, () => this.audio.splash(near(e.x, e.z) * 0.6));
         break;
       case "impact":
-        this.audio.hit(near(e.x, e.z) * 0.4);
+        this.soundAt(e.x, e.z, () => this.audio.hit(near(e.x, e.z) * 0.4));
         break;
       case "explosion":
-        this.audio.sink(near(e.x, e.z) * (e.radius > 300 ? 1 : 0.6));
+        this.soundAt(e.x, e.z, () => this.audio.sink(near(e.x, e.z) * (e.radius > 300 ? 1 : 0.6)));
         break;
       case "sunk":
-        this.audio.sink(near(e.x, e.z));
+        this.soundAt(e.x, e.z, () => this.audio.sink(near(e.x, e.z)));
         if (e.byPlayer && this.isCaptain) this.friends!.send({ t: "reward", gold: e.gold, bounty: e.bounty, what: `sinking a ${e.name}` });
         if (e.byPlayer) {
           const gold = e.gold ? ` · +${e.gold} gold` : "";
@@ -2572,6 +2703,8 @@ export class WrathwaterEngine {
         this.audio.thunder(0.25);
         break;
       case "rogueWave":
+        this.buzz(1, 400);
+        this.renderer.splashView(1);
         this.audio.splash(1);
         this.audio.thud(1);
         this.notice(`A ROGUE WAVE crashes over your deck!${e.lost ? " A sailor is washed overboard." : ""}`, "danger");
@@ -2586,7 +2719,8 @@ export class WrathwaterEngine {
         );
         break;
       case "lightning":
-        this.audio.thunder(near(e.x, e.z) * 0.9 + 0.2);
+        if (Math.hypot(e.x - this.sim.player.x, e.z - this.sim.player.z) < 60) this.buzz(0.7, 200);
+        this.soundAt(e.x, e.z, () => this.audio.thunder(near(e.x, e.z) * 0.9 + 0.2));
         break;
       case "sirenSong":
         this.audio.siren();
@@ -2661,6 +2795,8 @@ export class WrathwaterEngine {
           this.audio.roar(k.tier === "easy" ? 0.4 : k.tier === "deadly" ? 1 : 0.8);
           this.notice(`${k.name.toUpperCase()} (${TIER_INFO[k.tier].label})! A sea monster rises beside you. Hit it while it's up!`, "danger");
         } else if (e.what === "lash") {
+          this.buzz(1, 250);
+          this.renderer.splashView(0.8);
           this.audio.thud(1);
         } else {
           this.audio.fanfare();
@@ -2799,10 +2935,10 @@ export class WrathwaterEngine {
         this.shipYaw = 0;
         break;
       case "swing":
-        this.audio.swing(e.byHero ? 0.6 : near(e.x, e.z) * 0.5);
+        this.soundAt(e.x, e.z, () => this.audio.swing(e.byHero ? 0.6 : near(e.x, e.z) * 0.5));
         break;
       case "gunshot":
-        this.audio.gun(e.byHero ? 0.7 : near(e.x, e.z) * 0.6, e.weapon === "musket");
+        this.soundAt(e.x, e.z, () => this.audio.gun(e.byHero ? 0.7 : near(e.x, e.z) * 0.6, e.weapon === "musket"));
         break;
       case "noAmmo":
         this.audio.thud(0.25);
@@ -2812,7 +2948,7 @@ export class WrathwaterEngine {
         }
         break;
       case "walkerHit":
-        this.audio.thud(near(e.x, e.z) * 0.7);
+        this.soundAt(e.x, e.z, () => this.audio.thud(near(e.x, e.z) * 0.7));
         break;
       case "walkerDown":
         if (e.bounty) this.gainXp(e.kind === "captain" ? 60 : e.kind === "marine" ? 20 : 15);
@@ -2820,6 +2956,7 @@ export class WrathwaterEngine {
         if (e.bounty) this.notice(`Defeated ${e.who ?? (e.kind === "bandit" ? "a bandit" : e.kind === "captain" ? "a Marine captain" : "a Marine")} · +${shortBerries(e.bounty)}${e.gold ? ` · +${e.gold} gold` : ""}`, "bounty");
         break;
       case "heroHit":
+        if (this.renderer.inVr) for (const h of ["left", "right"] as const) this.renderer.vrBuzz(h, 0.8, 90);
         this.audio.thud(0.5);
         this.cb.onHurt();
         break;
@@ -3256,7 +3393,7 @@ export class WrathwaterEngine {
     const me = hero ?? sim.player;
     const R = size / 2;
     // A lookout tower lets you see farther.
-    const span = (hero ? 700 : 2600) * (sim.built("lookout") ? 1.6 : 1) * raceFx(sim.save.race).sight;
+    const span = (hero ? 700 : 2600) * (sim.built("lookout") ? 1.6 : 1) * raceFx(sim.save.race).sight * (sim.deck.inNest ? 2 : 1);
     const k = R / span;
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.clearRect(0, 0, size, size);

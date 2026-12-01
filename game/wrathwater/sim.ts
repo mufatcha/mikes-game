@@ -251,6 +251,8 @@ export interface PlayerInput {
   moveX: number;
   moveZ: number;
   sprint: boolean;
+  /** Climbing the rigging: up (1) or down (-1). */
+  climb: number;
   /** Where the camera looks (map angle); aims guns, powers and swings. */
   aimYaw: number;
   /** One-shot presses, cleared every step. */
@@ -314,7 +316,7 @@ export class Sim {
   heat = 0;
   input: PlayerInput = {
     sails: 0, rudder: 0, fire: null, moveX: 0, moveZ: 0, sprint: false, aimYaw: 0,
-    attack: false, interact: false, ability: false, attackHeld: false, aiming: false, interactHeld: false, firstPerson: false,
+    attack: false, interact: false, ability: false, attackHeld: false, aiming: false, interactHeld: false, firstPerson: false, climb: 0,
   };
   /** Sailing your ship, or ashore on foot. */
   mode: "ship" | "foot" = "ship";
