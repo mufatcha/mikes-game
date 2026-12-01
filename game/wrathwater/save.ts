@@ -100,6 +100,9 @@ export interface SaveData {
   pet: boolean;
   /** You've beaten Skarn Vell and taken Blackwater Cove back from Mawgrave's men. */
   coveFreed: boolean;
+  /** How many of the five clues to the lost tribe you've read, and whether you've met them (and have their blessing). */
+  clues: number;
+  tribeMet: boolean;
 }
 
 export const SAVE_KEY = "ww.save.v1";
@@ -156,6 +159,8 @@ export function newSave(captain: string): SaveData {
     mutations: [],
     pet: false,
     coveFreed: false,
+    clues: 0,
+    tribeMet: false,
   };
 }
 
@@ -222,6 +227,8 @@ export function loadSave(): SaveData | null {
       mutations: Array.isArray(s.mutations) ? MUTATION_IDS.filter((m) => (s.mutations as string[]).includes(m)) : [],
       pet: s.pet === true,
       coveFreed: s.coveFreed ?? true,
+      clues: Math.max(0, Math.min(5, Math.floor(Number(s.clues) || 0))),
+      tribeMet: s.tribeMet === true,
     };
   } catch {
     return null;

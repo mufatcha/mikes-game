@@ -117,6 +117,11 @@ export interface Island {
   monkeys: { x: number; z: number }[];
   /** Towns and Blackwater Cove: someone outside the tavern who hands out quests. */
   questGiver?: { x: number; z: number; facing: number };
+  /** Veilhollow, home of the lost Ithren tribe: hidden in fog until the clue trail leads you there. */
+  lost?: boolean;
+  /** Veilhollow's friendly villagers, and where their elder stands. */
+  villagers?: { x: number; z: number }[];
+  elder?: { x: number; z: number; facing: number };
 }
 
 /** Inside this radius around the haven nobody can fire, Marines turn back, and your wanted level drops fast. */
@@ -408,8 +413,43 @@ function makeReach(start: number): Island[] {
   });
 }
 
+/**
+ * Veilhollow: the island of the lost Ithren tribe, far out in the Reach past
+ * the volcano, wrapped in a fog that never lifts. A tribal village like the
+ * others, but its people are friendly (and its warriors are villagers).
+ */
+function makeLost(index: number, others: Island[]): Island {
+  const r = rng(90210);
+  const volcano = others.find((i) => i.kind === "volcano")!;
+  const radius = 330;
+  let at = { x: REACH_EAST - 1800, z: volcano.z + 4000 };
+  for (let tries = 0; tries < 5000; tries++) {
+    const x = volcano.x + 3000 + r() * (REACH_EAST - 1400 - volcano.x - 3000);
+    const z = (r() * 2 - 1) * (WORLD_HALF - 1400);
+    if (others.every((o) => Math.hypot(o.x - x, o.z - z) > o.radius + radius + ISLAND_GAP * 0.7)) {
+      at = { x, z };
+      break;
+    }
+  }
+  const isl = decorate({ index, name: LOST_NAME, kind: "tribe", x: at.x, z: at.z, radius, seed: 5150 });
+  isl.reach = true;
+  isl.lost = true;
+  // The warriors' places are the villagers' homes.
+  isl.villagers = isl.bandits;
+  isl.bandits = [];
+  isl.elder = { x: isl.x + 46, z: isl.z + 10, facing: 0 };
+  return isl;
+}
+
+/** The lost tribe and their island. */
+export const LOST_NAME = "Veilhollow";
+export const LOST_TRIBE = "the Ithren";
+
 const MAIN = makeIslands();
-export const ISLANDS = [...MAIN, ...makeReach(MAIN.length)];
+const REACH = makeReach(MAIN.length);
+export const ISLANDS = [...MAIN, ...REACH, makeLost(MAIN.length + REACH.length, [...MAIN, ...REACH])];
+/** Veilhollow, at the end of the clue trail. */
+export const LOST_ISLAND = ISLANDS[ISLANDS.length - 1];
 /** Cinder Mawgrave's volcano. */
 export const VOLCANO = ISLANDS.find((i) => i.kind === "volcano")!;
 export const HAVEN = ISLANDS[0];

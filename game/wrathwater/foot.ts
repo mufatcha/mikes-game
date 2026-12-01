@@ -6,6 +6,7 @@ import { FRUIT_IDS, ITEMS, PLAYER_FOOT_HP, WEAPONS, WEAPON_ORDER, skillEffects, 
 import { giverName } from "./quests";
 import { HOME_ISLAND, HOME_PRICE, homeLayout } from "./home";
 import { raceFx } from "./crew";
+import { CLUES, CLUE_REACH } from "./clues";
 import type { CrewHero } from "../../shared/wrathwater";
 import type { Sim } from "./sim";
 import { BEACH_TOP, COUNTER, ISLANDS, doorAxis, groundHeight, islandAt, waveHeight, type Building, type BuildingKind, type Island, type LootSpot, type ServiceKind } from "./world";
@@ -54,6 +55,9 @@ export interface Walker {
   thug?: boolean;
   /** Skarn Vell himself, Mawgrave's tithe-collector, at the tavern. */
   skarn?: boolean;
+  /** One of the lost Ithren on Veilhollow: friendly, never fights. */
+  friendly?: boolean;
+  elder?: boolean;
 }
 
 /** How tough Skarn is: a proper fight for a new captain, but no Vault Warden. */
@@ -190,7 +194,7 @@ export class Shore {
     const z = isl.z + Math.sin(a) * isl.radius * 0.84;
     this.hero = this.makeWalker("hero", isl.index, x, z, this.sim.save.equipped);
     const fx = skillEffects(this.sim.save.skills);
-    this.hero.maxHp = fx.maxHp + raceFx(this.sim.save.race).health + this.sim.boosts.health;
+    this.hero.maxHp = fx.maxHp + raceFx(this.sim.save.race).health + this.sim.boosts.health + (this.sim.save.tribeMet ? 25 : 0);
     this.hero.hp = fx.maxHp;
     this.hero.heading = a + Math.PI;
     // Up to six of your crew come ashore with you.
@@ -620,6 +624,7 @@ export class Shore {
       this.hurtHero(t, amount, null);
       return;
     }
+    if (t.friendly) return;
     if (t.kind === "crew") {
       if (t.dead >= 0 || this.sim.god) return;
       t.hp -= amount;
@@ -1156,6 +1161,20 @@ export class Shore {
           const b = isl.buildings[0];
           this.walkers.push(this.makeWalker("captain", isl.index, b.door.x, b.door.z, "cutlass"));
         }
+        // The lost Ithren, going about their lives on Veilhollow.
+        if (isl.lost) {
+          for (const v of isl.villagers ?? []) {
+            const w = this.makeWalker("tribal", isl.index, v.x, v.z, "fists");
+            w.friendly = true;
+            this.walkers.push(w);
+          }
+          if (isl.elder) {
+            const w = this.makeWalker("tribal", isl.index, isl.elder.x, isl.elder.z, "fists");
+            w.friendly = true;
+            w.elder = true;
+            this.walkers.push(w);
+          }
+        }
         // Before you take it back, Skarn's thugs lean on the shops of Blackwater Cove.
         if (isl.haven && !this.sim.save.coveFreed && this.sim.save.tutorial <= 4) {
           const doors = isl.buildings.slice(0, 4);
@@ -1212,7 +1231,7 @@ export class Shore {
     const heroHere = h.dead < 0 && !this.sim.hidden && h.island === w.island;
     const alerted = (this.alerted.get(w.island) ?? 0) > t;
     let hostile = false;
-    if (heroHere) {
+    if (heroHere && !w.friendly) {
       if (outlaw(w.kind)) hostile = d < 260 || (alerted && d < 600);
       // The fortress and the Vault Wardens don't wait for a pirate to be wanted (a Marine is one of their own).
       else if (this.sim.save.side === "marine") hostile = (this.sim.heat > 0 || alerted) && d < 420;
@@ -1441,6 +1460,22 @@ export class Shore {
         run: () => {
           if (fruit) ex.tame(monkey);
         },
+      };
+    }
+    // A carved stone on the clue trail.
+    const clue = CLUES[this.sim.save.clues];
+    if (clue && clue.island === h.island && Math.hypot(clue.x - h.x, clue.z - h.z) < CLUE_REACH) {
+      return { key: "clue", label: "Read the carved stone", hold: 1.2, run: () => this.sim.readClue() };
+    }
+    // The Ithren's elder.
+    const elder = this.walkers.find((w) => w.elder && w.dead < 0 && Math.hypot(w.x - h.x, w.z - h.z) < 26);
+    if (elder) {
+      const s = this.sim.save;
+      return {
+        key: "elder",
+        label: s.tribeMet ? "Talk with Elder Saoka" : "Speak with the elder of the Ithren",
+        hold: 0,
+        run: () => (s.tribeMet ? this.sim.events.push({ k: "tribeMet" }) : this.sim.meetTribe()),
       };
     }
     const spot = ex.hideSpot(h);

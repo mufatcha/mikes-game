@@ -31,6 +31,7 @@ import { loadSettings, onSettings, type KeyAction, type WwSettings } from "./set
 import type { MusicMood } from "./audio";
 import { newMate, raceFx, type HatStyle, type Mate } from "./crew";
 import { MONSTER_KINDS, TIER_INFO, type WeatherKind } from "./hazards";
+import { CLUES } from "./clues";
 import { DIVE_TIME, MUTAGEN_PRICE, MUTATIONS, POTIONS, POTION_IDS, WRECKS, type PotionId } from "./extras";
 import { SeaAudio } from "./audio";
 import { CREW_STATE_HZ } from "@/shared/wrathwater";
@@ -116,6 +117,11 @@ const STORY_BEATS: { id: string; when: (e: WrathwaterEngine) => boolean; line: s
   { id: "brigantine", when: (e) => e.sim.save.shipTier >= 2, line: "A Brigantine! She'll ride out the Stormwall. Mawgrave and our crew are out east, past it." },
   { id: "reach", when: (e) => e.sim.save.reachSeen, line: "The Tempest Reach. Keep the guns loaded: nothing out here is friendly, and the sea least of all." },
   { id: "raiders", when: (e) => e.sim.ships.some((s) => s.cls.id === "raider" && s.sinking >= 0 && s.hitByPlayer), line: "One of his raiders, sunk! We're getting close. The smoke on the horizon: that's Mount Cindermaw." },
+  {
+    id: "clueStart",
+    when: (e) => e.sim.save.coveFreed && e.sim.save.tutorial < 0 && e.sim.save.clues === 0,
+    line: "Marla says that carved stone on the hill has stood there since before the cove had a name. Strange marks on it. Might be worth a look (it's marked on your chart).",
+  },
   { id: "crown", when: (e) => e.sim.save.bossDefeated, line: "It's over. He's gone, and the crew are free. ...Well, Captain? The sea's still out there." },
 ];
 
@@ -2362,6 +2368,23 @@ export class WrathwaterEngine {
         this.gainXp(200);
         this.save();
         break;
+      case "clue": {
+        const c = CLUES[e.n - 1];
+        this.audio.fanfare();
+        this.notice(`Clue ${e.n} of ${CLUES.length} (${c.place}): ${c.text}`, "gold");
+        this.gainXp(150);
+        this.save();
+        break;
+      }
+      case "tribeMet":
+        this.audio.fanfare();
+        this.notice(
+          "Elder Saoka of the Ithren: \"Three hundred years we have hidden in this fog, and you followed our stones home. Take our gifts, and our blessing: your hull will hold, and your heart will too.\" (+15,000 gold, 2 mutagens, a potion of each kind, +10% hull and +25 health for good.)",
+          "bounty",
+        );
+        this.gainXp(1500);
+        this.save();
+        break;
       case "gust":
         this.audio.thunder(0.25);
         break;
@@ -2708,7 +2731,7 @@ export class WrathwaterEngine {
     const hold = sim.shore.hold;
     const landing = sim.mode === "ship" ? sim.shore.landingIsland() : null;
     const yaw = this.camYaw;
-    const markers: CompassMarker[] = ISLANDS.filter((i) => i !== FORTRESS || sim.fortressKnown).map((i) => {
+    const markers: CompassMarker[] = ISLANDS.filter((i) => (i !== FORTRESS || sim.fortressKnown) && (!i.lost || sim.save.clues >= CLUES.length)).map((i) => {
       let b = Math.atan2(i.z - at.z, i.x - at.x) - yaw;
       while (b > Math.PI) b -= Math.PI * 2;
       while (b < -Math.PI) b += Math.PI * 2;
@@ -2719,6 +2742,14 @@ export class WrathwaterEngine {
       // Nearest first, skipping any that would overlap one already shown.
       .filter((m, i, all) => all.slice(0, i).every((o) => Math.abs(o.bearing - m.bearing) > 0.32))
       .slice(0, 4);
+    // The next clue on the trail to the lost tribe, however far (once the cove's yours).
+    const clue = sim.save.coveFreed ? CLUES[sim.save.clues] : null;
+    if (clue) {
+      let b = Math.atan2(clue.z - at.z, clue.x - at.x) - yaw;
+      while (b > Math.PI) b -= Math.PI * 2;
+      while (b < -Math.PI) b += Math.PI * 2;
+      markers.push({ label: `Clue ${sim.save.clues + 1}`, kind: "mystery", bearing: b, distance: Math.hypot(clue.x - at.x, clue.z - at.z) });
+    }
     const hud: HudState = {
       mode: sim.mode,
       captain: sim.save.captain,
@@ -2910,6 +2941,7 @@ export class WrathwaterEngine {
     for (const isl of ISLANDS) {
       if (isl === FORTRESS && !sim.fortressKnown) continue;
       if (isl.reach && !reach) continue;
+      if (isl.lost && sim.save.clues < CLUES.length) continue;
       const [x, z] = toMap(isl.x, isl.z);
       g.fillStyle =
         isl.haven ? "#ca8a04" : isl.kind === "town" ? "#a8906a" : isl.kind === "fortress" ? "#991b1b" : isl.kind === "volcano" ? "#7c2d12" : isl.kind === "tribe" ? "#4d7c0f" : isl.kind === "mystery" ? "#7e5aa6" : "#8b7a55";
@@ -2934,6 +2966,20 @@ export class WrathwaterEngine {
       g.font = `${isl.haven || isl.kind === "town" || isl.kind === "volcano" ? "bold " : ""}11px sans-serif`;
       g.textAlign = "center";
       g.fillText(isl.name, x, z - Math.max(6, isl.radius * k) - 4);
+    }
+    // The next clue: a glowing question mark.
+    const clue = sim.save.coveFreed ? CLUES[sim.save.clues] : null;
+    if (clue && (reach || clue.x < REACH_X)) {
+      const [x, z] = toMap(clue.x, clue.z);
+      g.fillStyle = "#22d3ee";
+      g.strokeStyle = "#000";
+      g.lineWidth = 3;
+      g.font = "bold 22px serif";
+      g.textAlign = "center";
+      g.strokeText("?", x, z + 7);
+      g.fillText("?", x, z + 7);
+      g.font = "bold 10px sans-serif";
+      g.fillText(`Clue ${sim.save.clues + 1} of ${CLUES.length}`, x, z + 20);
     }
     // Every sea monster, colored by how hard it is (the Reach's once you've been there).
     for (const m of sim.hazards.monsters) {
@@ -3028,6 +3074,7 @@ export class WrathwaterEngine {
     g.setLineDash([]);
     for (const isl of ISLANDS) {
       if (isl === FORTRESS && !sim.fortressKnown) continue;
+      if (isl.lost && sim.save.clues < CLUES.length) continue;
       const [x, z] = toMap(isl.x, isl.z);
       g.fillStyle = isl.haven ? "#a16207" : isl.kind === "town" ? "#8b7355" : isl.kind === "mystery" ? "#6b4f8a" : isl.kind === "fortress" ? "#7f1d1d" : "#7c6a48";
       g.beginPath();

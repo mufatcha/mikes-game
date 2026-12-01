@@ -30,6 +30,8 @@ import WrathwaterCrew from "./WrathwaterCrew";
 import { RACES, RACE_IDS, type RaceId } from "@/game/wrathwater/crew";
 import { MUTAGEN_PRICE, MUTATIONS, POTIONS, POTION_IDS } from "@/game/wrathwater/extras";
 import { MONSTER_KINDS, MONSTER_KIND_IDS, TIER_INFO } from "@/game/wrathwater/hazards";
+import { CLUES } from "@/game/wrathwater/clues";
+import { LOST_ISLAND } from "@/game/wrathwater/world";
 import { PAD_BACK_EVENT, setPadGameplay } from "@/lib/gamepad";
 import {
   FRUITS,
@@ -1407,6 +1409,7 @@ function Inventory({ engine, onClose }: { engine: WrathwaterEngine; onClose: () 
       </section>
 
       <PotionPack engine={engine} refresh={() => setTick((t) => t + 1)} />
+      <ClueJournal engine={engine} />
 
       <section className="mt-5">
         <h3 className="text-xs font-bold uppercase tracking-widest text-red-300">Weapons (on foot)</h3>
@@ -1682,6 +1685,33 @@ function GeneralStore({ engine, onClose }: { engine: WrathwaterEngine; onClose: 
         Leave the store
       </PanelButton>
     </Modal>
+  );
+}
+
+/** The clues you've read on the trail to the lost tribe, and where the next one is. */
+function ClueJournal({ engine }: { engine: WrathwaterEngine }) {
+  const save = engine.sim.save;
+  if (!save.coveFreed) return null;
+  const next = CLUES[save.clues];
+  return (
+    <section className="mt-5">
+      <h3 className="text-xs font-bold uppercase tracking-widest text-cyan-300">
+        Clue journal: the lost tribe ({save.tribeMet ? "found!" : `${save.clues} of ${CLUES.length} clues`})
+      </h3>
+      <ol className="mt-2 space-y-1.5 text-xs">
+        {CLUES.slice(0, save.clues).map((c, i) => (
+          <li key={i} className="rounded-lg bg-white/5 p-2 ring-1 ring-white/10">
+            <span className="font-semibold text-cyan-200">
+              {i + 1}. {c.place}:
+            </span>{" "}
+            <span className="text-zinc-300">{c.text}</span>
+          </li>
+        ))}
+      </ol>
+      {next && <p className="mt-2 text-xs text-zinc-400">Next: {next.place} (the ? on your chart and compass).</p>}
+      {!next && !save.tribeMet && <p className="mt-2 text-xs text-zinc-400">Sail to {LOST_ISLAND.name}, in the fog east of the volcano, and speak with the elder.</p>}
+      {save.tribeMet && <p className="mt-2 text-xs text-emerald-300">You have the Ithren&apos;s blessing: +10% hull and +25 health.</p>}
+    </section>
   );
 }
 

@@ -8,6 +8,7 @@ import type { Sim } from "./sim";
 import { TRAIN_ISLAND, TRAIN_RADIUS, WRECKS } from "./extras";
 import { BEACH_TOP, HAVEN, groundHeight, type Island } from "./world";
 import { drawEmblem, type Emblem } from "./crew";
+import { CLUES } from "./clues";
 
 /** Skarn Vell's banner: a red skull on black. */
 const SKARN_FLAG: Emblem = { shape: "skull", fg: "#dc2626", bg: "#111111" };
@@ -289,8 +290,39 @@ export class ExtrasView {
   private flag: THREE.Mesh;
   private flagCanvas = document.createElement("canvas");
   private flagKey = "";
+  /** The carved stones on the clue trail (null for the wreck's tablet), and their glowing runes. */
+  private clueStones: ({ group: THREE.Group; rune: THREE.Mesh } | null)[] = [];
 
   constructor() {
+    // Standing stones carved with glowing runes, one on each island on the clue trail.
+    const rock = std("#6b7280", { roughness: 1 });
+    const runeMat = () => new THREE.MeshBasicMaterial({ color: new THREE.Color(0.3, 2.2, 2.6), transparent: true, opacity: 0.9 });
+    for (const c of CLUES) {
+      if (c.island === null) {
+        this.clueStones.push(null);
+        continue;
+      }
+      const g = new THREE.Group();
+      const y = groundHeight(c.x, c.z) ?? BEACH_TOP;
+      const slab = new THREE.Mesh(new THREE.BoxGeometry(9, 26, 4), rock);
+      slab.position.y = 12;
+      slab.rotation.z = 0.06;
+      slab.castShadow = true;
+      const cap = new THREE.Mesh(new THREE.DodecahedronGeometry(5), rock);
+      cap.position.y = 26;
+      const rune = new THREE.Mesh(new THREE.PlaneGeometry(6, 16), runeMat());
+      rune.position.set(0, 13, 2.1);
+      const back = rune.clone();
+      back.position.z = -2.1;
+      back.rotation.y = Math.PI;
+      rune.add(back);
+      back.position.set(0, 0, -4.2);
+      g.add(slab, cap, rune);
+      g.position.set(c.x, y, c.z);
+      g.rotation.y = Math.atan2(c.x, c.z);
+      this.group.add(g);
+      this.clueStones.push({ group: g, rune });
+    }
     // The flagpole on Blackwater Cove's hill.
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(1.8, 2.4, 170, 8), std("#5b4030"));
     const px = HAVEN.hill.x;
@@ -345,6 +377,14 @@ export class ExtrasView {
       ((this.flag.material as THREE.MeshStandardMaterial).map as THREE.CanvasTexture).needsUpdate = true;
     }
     this.flag.rotation.y = Math.sin(t * 1.3) * 0.25;
+    // The next clue's runes glow and pulse; read ones fade to a faint gleam.
+    this.clueStones.forEach((s, i) => {
+      if (!s) return;
+      s.group.visible = Math.hypot(s.group.position.x - camX, s.group.position.z - camZ) < 3000;
+      const m = s.rune.material as THREE.MeshBasicMaterial;
+      const next = i === sim.save.clues && sim.save.coveFreed;
+      m.opacity = next ? 0.6 + 0.4 * Math.sin(t * 3) : i < sim.save.clues ? 0.25 : 0.08;
+    });
     for (let i = 0; i < this.wrecks.length; i++) {
       const v = this.wrecks[i];
       const w = WRECKS[i];

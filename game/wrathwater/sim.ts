@@ -27,6 +27,7 @@ import { Shore, type WalkerKind } from "./foot";
 import { Hazards, type MonsterKindId, type WeatherKind } from "./hazards";
 import { HOME_ISLAND, produce } from "./home";
 import { crewFx, raceFx, syncMates } from "./crew";
+import { CLUES } from "./clues";
 import { BASE_BREATH, DIVE_TIME, Extras, MUTATIONS, MUTATION_IDS, POTIONS, WRECKS, WRECK_RESPAWN, boostFx, type MutationId, type PotionId } from "./extras";
 import {
   FOODS,
@@ -215,6 +216,8 @@ export type SimEvent =
   | { k: "eruption"; x: number; z: number }
   | { k: "monster"; what: "surface" | "lash" | "slain"; x: number; z: number; kind: MonsterKindId }
   | { k: "gust" }
+  | { k: "clue"; n: number }
+  | { k: "tribeMet" }
   | { k: "skarn" }
   | { k: "coveFreed" }
   | { k: "rogueWave"; x: number; z: number; lost: boolean }
@@ -363,6 +366,35 @@ export class Sim {
     return boostFx(this);
   }
 
+  /** Read the next clue on the trail to the lost tribe. */
+  readClue() {
+    if (this.save.clues >= CLUES.length) return;
+    this.save.clues++;
+    this.events.push({ k: "clue", n: this.save.clues });
+  }
+
+  /**
+   * Meet the lost Ithren at last: their elder's gifts (gold, mutagens, a
+   * potion of each kind) and their blessing (+10% hull, and more health ashore).
+   */
+  meetTribe() {
+    const s = this.save;
+    if (s.tribeMet) return;
+    // Found them without the clues? It still counts.
+    s.clues = CLUES.length;
+    s.tribeMet = true;
+    s.gold += 15_000;
+    s.mutagens += 2;
+    for (const id of Object.keys(s.potions) as PotionId[]) s.potions[id]++;
+    const h = this.shore.hero;
+    if (h) {
+      h.maxHp += 25;
+      h.hp += 25;
+    }
+    this.refreshPlayerStats();
+    this.events.push({ k: "tribeMet" });
+  }
+
   /** Drink a potion from your pack. */
   drinkPotion(id: PotionId) {
     const s = this.save;
@@ -445,6 +477,9 @@ export class Sim {
       this.events.push({ k: "dive", what: "drowned", wreck: w.name, diver: d.diver });
       return;
     }
+    // The stone tablet on the clue trail.
+    const clue = CLUES[this.save.clues];
+    if (clue && clue.wreck === w.id) this.readClue();
     // Out of breath before you'd searched the whole hold: you grab what you can.
     const share = Math.min(1, d.breath / DIVE_TIME);
     const reach = w.x > REACH_X ? 2 : 1;

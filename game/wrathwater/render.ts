@@ -39,12 +39,15 @@ import {
   type ShipVisual,
 } from "./models";
 import { forward, sideNormal, type Sim, type SimEvent, type Side } from "./sim";
-import { HAVEN, ISLANDS, VOLCANO, WAVES, groundHeight, hillProfile, islandAt, waveHeight, waveState } from "./world";
+import { HAVEN, ISLANDS, LOST_ISLAND, VOLCANO, WAVES, groundHeight, hillProfile, islandAt, waveHeight, waveState } from "./world";
 
 /** How someone of yours looks: your own race, or a crewmate's race, coat and hat. */
-function lookFor(sim: Sim, w: { kind: string; mate?: number; thug?: boolean; skarn?: boolean }): PersonLook {
+function lookFor(sim: Sim, w: { kind: string; id?: number; mate?: number; thug?: boolean; skarn?: boolean; friendly?: boolean; elder?: boolean }): PersonLook {
   // Skarn Vell in his red coat and tricorn; his thugs in grey with bandanas.
   if (w.skarn) return { coat: "#7f1d1d", hat: "tricorn" };
+  // The Ithren: their elder in purple, the villagers in ochre and teal.
+  if (w.elder) return { coat: "#6b21a8", hat: "none" };
+  if (w.friendly) return { coat: (w.id ?? 0) % 2 ? "#c2410c" : "#0f766e", hat: "none" };
   if (w.thug) return { coat: "#3f3f46", hat: "bandana" };
   if (w.kind === "hero") return { skin: sim.save.mutations.includes("scales") ? "#5f8a4a" : RACES[sim.save.race].skin, feature: RACES[sim.save.race].feature };
   if (w.kind === "crew") {
@@ -1071,6 +1074,15 @@ export class SeaRenderer {
     const far = { fog: 900, hurricane: 1000, squall: 1200, storm: 1500, hail: 1600, rain: 2200, clear: 2700 }[kind];
     this.fog.near = (650 + (near - 650) * a) * this.viewScale;
     this.fog.far = (2700 + (far - 2700) * a) * this.viewScale;
+    // The fog that never lifts, around Veilhollow.
+    const veil = Math.hypot(LOST_ISLAND.x - this.camTarget.x, LOST_ISLAND.z - this.camTarget.z) - LOST_ISLAND.radius;
+    if (veil < 2400) {
+      const k = Math.min(1, 1 - (veil - 500) / 1900);
+      this.fog.near = THREE.MathUtils.lerp(this.fog.near, 40, k);
+      this.fog.far = THREE.MathUtils.lerp(this.fog.far, 650, k);
+      this.fog.color.lerp(new THREE.Color(0.72, 0.76, 0.8), k * 0.7);
+      this.skyUniforms.uHorizon.value.lerp(new THREE.Color(0.72, 0.76, 0.8), k * 0.7);
+    }
     this.skyUniforms.uHorizon.value.lerp(grey, gloom * a);
     this.skyUniforms.uZenith.value.lerp(new THREE.Color(0.12, 0.13, 0.16), gloom * a);
     this.sun.intensity *= 1 - gloom * a * 0.7;

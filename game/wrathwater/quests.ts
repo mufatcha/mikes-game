@@ -48,7 +48,8 @@ export function makeQuest(giver: number, side: "pirate" | "marine", level: numbe
   const name = giverName(giver);
   const scale = 1 + Math.min(level, 30) * 0.08;
   const far = (pred: (i: (typeof ISLANDS)[number]) => boolean) => {
-    const list = ISLANDS.filter((i) => i.index !== giver && pred(i));
+    // Never send anyone to Veilhollow: it's a secret until you find it.
+    const list = ISLANDS.filter((i) => i.index !== giver && !i.lost && pred(i));
     return list[Math.floor(Math.random() * list.length)];
   };
   if (kind === "bandits") {
