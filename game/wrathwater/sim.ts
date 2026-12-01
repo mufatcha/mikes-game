@@ -28,6 +28,7 @@ import { Hazards, type MonsterKindId, type WeatherKind } from "./hazards";
 import { HOME_ISLAND, produce } from "./home";
 import { crewFx, raceFx, syncMates } from "./crew";
 import { CLUES } from "./clues";
+import { Deck } from "./deck";
 import { BASE_BREATH, DIVE_TIME, Extras, MUTATIONS, MUTATION_IDS, POTIONS, WRECKS, WRECK_RESPAWN, boostFx, type MutationId, type PotionId } from "./extras";
 import {
   FOODS,
@@ -216,6 +217,7 @@ export type SimEvent =
   | { k: "eruption"; x: number; z: number }
   | { k: "monster"; what: "surface" | "lash" | "slain"; x: number; z: number; kind: MonsterKindId }
   | { k: "gust" }
+  | { k: "deck"; on: boolean }
   | { k: "clue"; n: number }
   | { k: "tribeMet" }
   | { k: "skarn" }
@@ -324,6 +326,8 @@ export class Sim {
   poisonedUntil = 0;
   private lastHungerWarn: "" | "hungry" | "starving" = "";
   shore = new Shore(this);
+  /** You on your own deck (when you've left the wheel), and the gangplank when you're docked. */
+  deck = new Deck(this);
   /** Weather, sirens, the sea serpent and the volcano. */
   hazards = new Hazards(this);
   /** Monkeys, hiding spots, the railway and your pet. */
@@ -955,6 +959,7 @@ export class Sim {
     if (!isl) return;
     if (this.mode === "foot") {
       this.shore.reset();
+    this.deck.clear();
       this.mode = "ship";
     }
     const p = this.player;
@@ -979,6 +984,7 @@ export class Sim {
     this.mode = "ship";
     this.hiddenUntil = -1;
     this.shore.reset();
+    this.deck.clear();
     this.spawnPlayer();
   }
 
@@ -1044,6 +1050,7 @@ export class Sim {
     }
     this.shore.step(dt);
     this.extras.step(dt);
+    this.deck.step(dt);
     this.updateDive(dt);
     for (const id of Object.keys(this.buffs) as PotionId[]) {
       if ((this.buffs[id] ?? 0) <= this.time) {

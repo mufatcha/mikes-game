@@ -185,13 +185,15 @@ export class Shore {
     return null;
   }
 
-  goAshore() {
+  /** Ashore: on the beach facing your ship, or (off the end of the gangplank) right where you step off. */
+  goAshore(at?: { x: number; z: number; heading: number }) {
     const isl = this.landingIsland();
     if (!isl || this.hero) return false;
     const p = this.sim.player;
-    const a = Math.atan2(p.z - isl.z, p.x - isl.x);
-    const x = isl.x + Math.cos(a) * isl.radius * 0.84;
-    const z = isl.z + Math.sin(a) * isl.radius * 0.84;
+    const a = at ? at.heading + Math.PI : Math.atan2(p.z - isl.z, p.x - isl.x);
+    const x = at ? at.x : isl.x + Math.cos(a) * isl.radius * 0.84;
+    const z = at ? at.z : isl.z + Math.sin(a) * isl.radius * 0.84;
+    this.sim.deck.clear();
     this.hero = this.makeWalker("hero", isl.index, x, z, this.sim.save.equipped);
     const fx = skillEffects(this.sim.save.skills);
     this.hero.maxHp = fx.maxHp + raceFx(this.sim.save.race).health + this.sim.boosts.health + (this.sim.save.tribeMet ? 25 : 0);
@@ -225,6 +227,11 @@ export class Shore {
 
   board() {
     if (!this.canBoard()) return false;
+    return this.leaveIsland();
+  }
+
+  /** Back aboard: everyone ashore with you climbs on too. */
+  private leaveIsland() {
     this.inside = null;
     this.hero = null;
     this.hold = null;
@@ -344,6 +351,17 @@ export class Shore {
       if (!inp.attackHeld && !inp.firstPerson) h.heading = Math.atan2(inp.moveZ, inp.moveX);
     }
     if ((inp.attackHeld || inp.aiming || inp.firstPerson) && !launching) h.heading = inp.aimYaw;
+    // Stepping onto the gangplank from the beach: you walk up it and aboard.
+    const pl = this.sim.deck.plank;
+    if (pl && !this.inside && h.moving && pl.island === h.island && Math.hypot(h.x - pl.land.x, h.z - pl.land.z) < 9) {
+      const top = this.sim.deck.plankTop()!;
+      const tx = top.x - pl.land.x;
+      const tz = top.z - pl.land.z;
+      if ((inp.moveX * tx + inp.moveZ * tz) / (Math.hypot(tx, tz) || 1) > 0.5 && this.leaveIsland()) {
+        this.sim.deck.boardFromPlank();
+        return;
+      }
+    }
     if (this.inside) this.keepInside(h);
     else this.collide(h);
     const g = groundHeight(h.x, h.z);

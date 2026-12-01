@@ -754,6 +754,7 @@ export class SeaRenderer {
     this.syncHazards(sim);
     this.syncShips(sim, dt, view);
     this.syncPeople(sim, view, dt);
+    this.syncDeck(sim, view, dt);
     this.syncProjectiles(sim, dt);
     this.syncCrates(sim);
     this.streamIslands(sim);
@@ -1038,7 +1039,7 @@ export class SeaRenderer {
 
   /** In VR you stand where your hero (or your helm) is, and the rig turns with your ship. */
   private placeVrRig(sim: Sim, view: CameraView) {
-    const hero = sim.mode === "foot" ? sim.shore.hero : null;
+    const hero: { x: number; y: number; z: number } | null = sim.mode === "foot" ? sim.shore.hero : this.deckState;
     let feet: THREE.Vector3;
     if (hero) feet = new THREE.Vector3(hero.x, hero.y, hero.z);
     else {
@@ -1620,6 +1621,67 @@ export class SeaRenderer {
     }
   }
 
+  // ---------------------------------------------------------------- your deck and the gangplank
+
+  /** You, walking your own deck (or the gangplank): where you are this frame, with the ship's roll. */
+  private deckState: { x: number; y: number; z: number; moving: boolean; swimming: boolean; heading: number } | null = null;
+  private deckHero: ReturnType<typeof buildPerson> | null = null;
+  private plankMesh: THREE.Mesh | null = null;
+
+  private syncDeck(sim: Sim, view: CameraView, dt: number) {
+    const v = this.ships.get(sim.player.id);
+    const deck = sim.deck;
+    const pl = deck.plank;
+    // The gangplank: planks with rope rails, from the ship's side down to the beach.
+    if (!this.plankMesh) {
+      const g = new THREE.BoxGeometry(1, 1, 1);
+      g.translate(0.5, 0, 0);
+      this.plankMesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: "#8b6a43", roughness: 0.9 }));
+      for (const s of [-1, 1]) {
+        const rail = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: "#d6c7a1", roughness: 1 }));
+        rail.name = "rail";
+        rail.position.set(0, 7, s * 0.45);
+        rail.scale.set(1, 0.6 / 1, 0.04);
+        this.plankMesh.add(rail);
+      }
+      this.plankMesh.castShadow = true;
+      this.scene.add(this.plankMesh);
+    }
+    let top: THREE.Vector3 | null = null;
+    if (pl && v) {
+      top = v.group.localToWorld(new THREE.Vector3(pl.lx, 5 + sim.player.cls.beam * 0.14, pl.side * (deck.halfWidth(pl.lx) + 3)));
+      const land = new THREE.Vector3(pl.land.x, pl.land.y + 0.6, pl.land.z);
+      const d = land.clone().sub(top);
+      const len = d.length();
+      this.plankMesh.visible = true;
+      this.plankMesh.position.copy(top);
+      this.plankMesh.scale.set(len, 1.2, 10);
+      this.plankMesh.rotation.set(0, -Math.atan2(d.z, d.x), Math.asin(Math.max(-1, Math.min(1, d.y / len))), "YZX");
+    } else this.plankMesh.visible = false;
+
+    const w = deck.walker;
+    if (!w || sim.mode !== "ship" || !v) {
+      this.deckState = null;
+      if (this.deckHero) this.deckHero.group.visible = false;
+      return;
+    }
+    let pos: THREE.Vector3;
+    if (w.plank !== null && pl && top) pos = top.clone().lerp(new THREE.Vector3(pl.land.x, pl.land.y, pl.land.z), w.plank);
+    else pos = v.group.localToWorld(new THREE.Vector3(w.lx, w.y, w.lz));
+    const heading = sim.player.heading + w.heading;
+    this.deckState = { x: pos.x, y: pos.y, z: pos.z, moving: w.moving, swimming: false, heading };
+    if (!this.deckHero) {
+      this.deckHero = buildPerson("hero", lookFor(sim, { kind: "hero" }));
+      castShadows(this.deckHero.group);
+      this.scene.add(this.deckHero.group);
+    }
+    const fake = { x: pos.x, y: pos.y, z: pos.z, heading, weapon: sim.save.equipped, moving: w.moving, swimming: false, swing: 9, dead: -1, hurt: 0 } as unknown as Parameters<typeof posePerson>[1];
+    posePerson(this.deckHero, fake, dt, false);
+    // Hidden from your own eyes in first person (or with the camera right on you).
+    const tooClose = view.firstPerson || this.renderer.xr.isPresenting || this.camPos.distanceTo(pos) < 22;
+    this.deckHero.group.visible = !tooClose;
+  }
+
   // ---------------------------------------------------------------- people
 
   private syncPeople(sim: Sim, view: CameraView, dt: number) {
@@ -2045,7 +2107,7 @@ export class SeaRenderer {
   // ---------------------------------------------------------------- camera
 
   private placeCamera(sim: Sim, view: CameraView, dt: number) {
-    const hero = sim.mode === "foot" ? sim.shore.hero : null;
+    const hero: { x: number; y: number; z: number; moving: boolean; swimming: boolean } | null = sim.mode === "foot" ? sim.shore.hero : this.deckState;
     if (view.firstPerson) {
       let eye: THREE.Vector3;
       let fovBoost = 0;

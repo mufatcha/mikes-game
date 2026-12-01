@@ -1259,13 +1259,17 @@ function Prompt({ hud }: { hud: HudState }) {
   let label = "";
   let progress = 0;
   let hold = false;
-  if (hud.mode === "ship") {
+  if (hud.mode === "ship" && hud.prompt) {
+    // Walking your own deck.
+    key = hud.prompt.key === "helm" ? "E / F" : "E";
+    label = hud.prompt.label;
+  } else if (hud.mode === "ship") {
     if (hud.boardable) {
       key = "F";
       label = `Board and loot the ${hud.boardable}`;
     } else if (hud.landing) {
       key = "F";
-      label = `Dock at ${hud.landing}`;
+      label = `Dock at ${hud.landing} (leave the wheel, then walk down the gangplank)`;
     } else if (hud.dive) {
       label = `${hud.dive.diver === "you" ? "You're" : `${hud.dive.diver} is`} down at the wreck... stay put`;
       hold = true;

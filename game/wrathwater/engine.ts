@@ -636,10 +636,10 @@ export class WrathwaterEngine {
       }
       case 3:
         return pick(
-          "Sail back to the Blackwater Cove dock, slow down, and press F to go ashore.",
-          "Sail back to the Blackwater Cove dock, slow down, and press B to go ashore.",
-          "Sail back to the Blackwater Cove dock, slow down, and tap Ashore.",
-          "Sail back to the Blackwater Cove dock, slow down, and press A to go ashore.",
+          "Sail back to the Blackwater Cove dock and slow down. Press F to leave the wheel, then walk down the gangplank onto the island.",
+          "Sail back to the Blackwater Cove dock and slow down. Press B to leave the wheel, then walk down the gangplank onto the island.",
+          "Sail back to the Blackwater Cove dock and slow down. Tap Ashore to leave the wheel, then walk down the gangplank onto the island.",
+          "Sail back to the Blackwater Cove dock and slow down. Press A to leave the wheel, then walk down the gangplank onto the island.",
         );
       case 4: {
         const left = this.sim.shore.thugsLeft;
@@ -1486,16 +1486,40 @@ export class WrathwaterEngine {
 
   /** Map angle the camera looks along. */
   private get camYaw() {
-    return this.sim.mode === "foot" ? this.footYaw : this.sim.player.heading + this.shipYaw;
+    return this.walking ? this.footYaw : this.sim.player.heading + this.shipYaw;
+  }
+
+  /** On your feet: ashore, or walking your own deck. */
+  private get walking() {
+    return this.sim.mode === "foot" || this.sim.deck.walking;
+  }
+
+  /** F at sea: board a beaten ship, dive at a wreck, or leave the wheel (by the gangplank if you're docking). */
+  private seaF() {
+    const sim = this.sim;
+    if (sim.deck.walking) {
+      sim.deck.takeHelm();
+      return;
+    }
+    if (sim.boardShip()) this.sails = 0;
+    else if (sim.shore.landingIsland()) {
+      this.sails = 0;
+      this.footYaw = this.camYaw;
+      sim.deck.leaveHelm(true);
+    } else if (sim.startDive()) this.sails = 0;
+    else {
+      this.footYaw = this.camYaw;
+      sim.deck.leaveHelm();
+    }
   }
 
   private cameraView(): CameraView {
     const s = Math.sin(this.shipYaw);
-    this.aimSide = this.sim.mode === "ship" && Math.abs(s) > 0.45 ? (s > 0 ? 1 : -1) : null;
+    this.aimSide = this.sim.mode === "ship" && !this.sim.deck.walking && Math.abs(s) > 0.45 ? (s > 0 ? 1 : -1) : null;
     return {
       yaw: this.camYaw,
       pitch: this.pitch,
-      distance: this.sim.mode === "foot" ? this.footDistance : this.shipDistance,
+      distance: this.walking ? this.footDistance : this.shipDistance,
       aimSide: this.aimSide,
       aiming: this.sim.mode === "foot" && (this.mouseRight || this.anyHeld("aim") || (WEAPONS[this.sim.save.equipped].kind === "gun" && this.mouseLeft)),
       firstPerson: this.firstPerson,
@@ -1512,7 +1536,7 @@ export class WrathwaterEngine {
     const k = this.keys;
     const inp = this.sim.input;
     inp.aimYaw = this.camYaw;
-    if (this.sim.mode === "ship") {
+    if (this.sim.mode === "ship" && !this.sim.deck.walking) {
       let rudder = this.touchMove.x + this.padMove.x;
       if (this.keyHeld("left")) rudder -= 1;
       if (this.keyHeld("right")) rudder += 1;
@@ -1538,11 +1562,17 @@ export class WrathwaterEngine {
         inp.moveZ /= len;
       }
       inp.sprint = this.keyHeld("sprint") || this.anyHeld("sprint");
-      inp.attackHeld = this.mouseLeft || this.anyHeld("attack");
-      inp.aiming = this.mouseRight || this.anyHeld("aim");
-      if (inp.attackHeld) inp.attack = true;
+      if (this.sim.mode === "ship") {
+        // Walking the deck: nobody's on the wheel, so she holds her course under whatever sail she has.
+        inp.sails = this.sails;
+        inp.rudder = 0;
+      } else {
+        inp.attackHeld = this.mouseLeft || this.anyHeld("attack");
+        inp.aiming = this.mouseRight || this.anyHeld("aim");
+        if (inp.attackHeld) inp.attack = true;
+      }
     }
-    inp.interactHeld = (this.sim.mode === "foot" && this.keyHeld("interact")) || this.anyHeld("interact");
+    inp.interactHeld = (this.walking && this.keyHeld("interact")) || this.anyHeld("interact");
     void k;
     inp.firstPerson = this.firstPerson || this.renderer.inVr;
   }
@@ -1583,13 +1613,12 @@ export class WrathwaterEngine {
         if (!sim.awaken() && sim.canAwaken && !sim.awakened) this.notice("The awakening is still resting.", "info");
         break;
       case "interact":
-        sim.input.interact = true;
+        if (sim.deck.walking) sim.deck.prompt()?.run();
+        else sim.input.interact = true;
         break;
       case "board":
         if (foot) sim.shore.board();
-        else if (sim.boardShip()) this.sails = 0;
-        else if (sim.shore.goAshore()) this.sails = 0;
-        else if (sim.startDive()) this.sails = 0;
+        else this.seaF();
         break;
       case "inventory":
         this.releasePointer();
@@ -1651,7 +1680,7 @@ export class WrathwaterEngine {
   look(dx: number, dy: number) {
     dx *= this.settings.sensitivity;
     dy *= this.settings.sensitivity * (this.settings.invertY ? -1 : 1);
-    if (this.sim.mode === "foot") this.footYaw += dx;
+    if (this.walking) this.footYaw += dx;
     else {
       this.shipYaw += dx;
       while (this.shipYaw > Math.PI) this.shipYaw -= Math.PI * 2;
@@ -2568,6 +2597,17 @@ export class WrathwaterEngine {
           }, 2600);
         }
         break;
+      case "deck":
+        if (e.on) {
+          this.pitch = Math.min(this.pitch, 0.4);
+          this.notice(
+            this.sim.deck.plank
+              ? "You leave the wheel. Walk down the gangplank to go ashore (W A S D). F takes the wheel again."
+              : "You leave the wheel and walk the deck (W A S D). E at a rail fires that side's cannons; F takes the wheel again.",
+            "info",
+          );
+        }
+        break;
       case "ashore":
         this.footYaw = this.sim.shore.hero?.heading ?? this.footYaw;
         this.save();
@@ -2734,7 +2774,8 @@ export class WrathwaterEngine {
     const edge = edgeDistance(at.x, at.z);
     const weaponId = sim.save.equipped;
     const fruit = sim.save.fruit;
-    const prompt = sim.mode === "foot" ? sim.shore.prompt() : null;
+    const deckPrompt = sim.deck.prompt();
+    const prompt = sim.mode === "foot" ? sim.shore.prompt() : deckPrompt ? { ...deckPrompt, hold: 0 } : null;
     const hold = sim.shore.hold;
     const landing = sim.mode === "ship" ? sim.shore.landingIsland() : null;
     const yaw = this.camYaw;
@@ -3257,17 +3298,17 @@ export class WrathwaterEngine {
       if (is("view")) this.toggleView();
       if (is("awaken") && !sim.awaken() && sim.canAwaken && !sim.awakened) this.notice("The awakening is still resting.", "info");
       if (e.code === "Space") e.preventDefault();
-      if (!foot) {
+      if (!foot && sim.deck.walking) {
+        // On deck: walk with the movement keys; E uses what's in front of you; F back to the wheel.
+        if (is("interact")) sim.deck.prompt()?.run();
+        if (is("board")) this.seaF();
+      } else if (!foot) {
         if (is("forward")) this.sails = Math.min(3, this.sails + 1);
         if (is("back")) this.sails = Math.max(0, this.sails - 1);
         if (is("firePort")) sim.input.fire = -1;
         if (is("fireStarboard")) sim.input.fire = 1;
         if (is("fireLook") && this.aimSide !== null) sim.input.fire = this.aimSide;
-        if (is("board")) {
-          if (sim.boardShip()) this.sails = 0;
-          else if (sim.shore.goAshore()) this.sails = 0;
-          else if (sim.startDive()) this.sails = 0;
-        }
+        if (is("board")) this.seaF();
         if (is("centerCamera")) this.shipYaw = 0;
       } else {
         if (is("interact")) sim.input.interact = true;
