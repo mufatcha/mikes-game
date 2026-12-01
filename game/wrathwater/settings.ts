@@ -94,6 +94,8 @@ export interface WwSettings {
   particles: number;
   bloom: boolean;
   shadows: boolean;
+  /** Realistic graphics: surface detail (wood grain, stone, weathering), ambient occlusion, finer water and a film grade. */
+  realistic: boolean;
   showFps: boolean;
   sensitivity: number;
   invertY: boolean;
@@ -125,6 +127,7 @@ export function defaultSettings(): WwSettings {
     quality,
     ...PRESETS[quality],
     fov: 72,
+    realistic: false,
     showFps: false,
     sensitivity: 1,
     invertY: false,
@@ -161,6 +164,7 @@ export function loadSettings(): WwSettings {
       particles: clamp(s.particles, 0.2, 1, d.particles),
       bloom: s.bloom ?? d.bloom,
       shadows: s.shadows ?? d.shadows,
+      realistic: s.realistic === true,
       showFps: s.showFps ?? d.showFps,
       sensitivity: clamp(s.sensitivity, 0.2, 3, d.sensitivity),
       invertY: !!s.invertY,

@@ -131,6 +131,20 @@ export default function WrathwaterSettings({ onClose }: { onClose: () => void })
               ))}
             </div>
             <p className="mt-1 text-[11px] text-zinc-500">Low runs fastest on phones and older computers. High and Ultra add sun shadows; Ultra also draws sharper than your screen and sees farther.</p>
+            <button
+              type="button"
+              onClick={() => update(s.realistic ? { realistic: false } : { realistic: true, shadows: true, bloom: true })}
+              className={`mt-3 w-full rounded-lg p-3 text-left ring-1 ${s.realistic ? "bg-amber-900/50 ring-amber-400" : "bg-white/5 ring-white/10 hover:bg-white/10"}`}
+            >
+              <span className="flex items-center justify-between">
+                <span className="font-bold text-white">Realistic graphics</span>
+                <span className={`rounded-full px-3 py-1 text-xs font-bold ${s.realistic ? "bg-emerald-600 text-white" : "bg-white/10 text-zinc-400"}`}>{s.realistic ? "On" : "Off"}</span>
+              </span>
+              <span className="mt-1 block text-[11px] text-zinc-300">
+                Wood grain, stone and weathering on everything, soft shadows in every corner (ambient occlusion), finer ripples and sun glitter on the
+                water, the sharpest sun shadows, and a film-style colour grade. Needs a strong computer with a good graphics card.
+              </span>
+            </button>
             <div className="mt-3">
               {slider("Resolution", s.renderScale, 0.5, 1.5, 0.05, (v) => `${Math.round(v * 100)}%`, (v) => update({ renderScale: v }))}
               {slider("View distance", s.viewDistance, 0.6, 1.4, 0.05, (v) => `${Math.round(v * 100)}%`, (v) => update({ viewDistance: v }))}

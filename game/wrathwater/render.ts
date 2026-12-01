@@ -4,6 +4,33 @@ import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
+import { GTAOPass } from "three/addons/postprocessing/GTAOPass.js";
+import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
+import { installRealism, realism } from "./realism";
+
+/**
+ * The film grade for realistic graphics: a touch more contrast and warmth,
+ * slightly richer colour, and a soft vignette.
+ */
+const GradeShader = {
+  uniforms: { tDiffuse: { value: null }, uAmount: { value: 1 } },
+  vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    uniform float uAmount;
+    varying vec2 vUv;
+    void main() {
+      vec4 c = texture2D(tDiffuse, vUv);
+      vec3 col = c.rgb;
+      float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
+      col = mix(vec3(l), col, 1.0 + 0.12 * uAmount);
+      col = mix(col, smoothstep(0.0, 1.0, col), 0.35 * uAmount);
+      col *= mix(vec3(1.0), vec3(1.03, 1.0, 0.95), uAmount);
+      vec2 d = vUv - 0.5;
+      col *= 1.0 - dot(d, d) * 0.9 * uAmount;
+      gl_FragColor = vec4(col, c.a);
+    }`,
+};
 import { Effects, ParticleLayer, fxState, puff, type PuffKind } from "./fx";
 import type { WwSettings } from "./settings";
 import { RACES, type Mate } from "./crew";
@@ -251,6 +278,7 @@ uniform vec3 uSky;
 uniform vec3 uLightDir;
 uniform vec3 uLightColor;
 uniform vec3 uIslands[ISLAND_COUNT];
+uniform float uReal;
 varying vec3 vWorld;
 varying vec3 vNormal;
 varying float vHeight;
@@ -268,6 +296,12 @@ void main() {
   // Small ripples on top of the big waves.
   vec2 rp = vWorld.xz * 0.05 + vec2(uTime * 0.3, uTime * 0.2);
   vec3 N = normalize(vNormal + vec3(noise(rp) - 0.5, 0.0, noise(rp + 7.3) - 0.5) * 0.18);
+  // Realistic water: two more layers of finer ripples, running other ways.
+  if (uReal > 0.0) {
+    vec2 rp2 = vWorld.xz * 0.21 + vec2(-uTime * 0.6, uTime * 0.45);
+    vec2 rp3 = vWorld.xz * 0.63 + vec2(uTime * 0.9, -uTime * 0.7);
+    N = normalize(N + (vec3(noise(rp2) - 0.5, 0.0, noise(rp2 + 3.1) - 0.5) * 0.2 + vec3(noise(rp3) - 0.5, 0.0, noise(rp3 + 5.7) - 0.5) * 0.12) * uReal);
+  }
   float fresnel = pow(1.0 - max(dot(N, V), 0.0), 4.0);
 
   // Distance to the nearest shore, for lagoon colour and surf.
@@ -280,6 +314,11 @@ void main() {
   col = mix(col, uSky, fresnel * 0.7);
   vec3 H = normalize(uLightDir + V);
   col += uLightColor * pow(max(dot(N, H), 0.0), 220.0) * 2.4;
+  if (uReal > 0.0) {
+    // Light through the crests of the waves, and a sharper glitter of sun on the ripples.
+    col = mix(col, uShallow * 1.5 + vec3(0.0, 0.06, 0.05), smoothstep(1.5, 5.5, vHeight) * 0.28 * uReal);
+    col += uLightColor * pow(max(dot(N, H), 0.0), 1400.0) * 6.0 * uReal;
+  }
   // Foam: on high crests, and in bands of surf along the shore.
   float crest = smoothstep(4.6, 6.2, vHeight) * 0.35;
   float surf = smoothstep(46.0, 0.0, shore) * (0.55 + 0.45 * sin(shore * 0.25 - uTime * 2.2));
@@ -427,6 +466,8 @@ function makeTag(text: string) {
 export class SeaRenderer {
   readonly renderer: THREE.WebGLRenderer;
   private composer: EffectComposer;
+  private ao: GTAOPass;
+  private grade: ShaderPass;
   private bloom: UnrealBloomPass;
   private scene = new THREE.Scene();
   /** Wrecks, the railway, monkeys. */
@@ -512,6 +553,12 @@ export class SeaRenderer {
     const ratio = Math.min(window.devicePixelRatio || 1, 2) * s.renderScale;
     this.renderer.setPixelRatio(Math.max(0.4, Math.min(3, ratio)));
     this.bloom.enabled = s.bloom;
+    // Realistic graphics: surface detail, ambient occlusion, finer water, the film grade, and the best shadows.
+    realism.uDetail.value = s.realistic ? 1 : 0;
+    this.ao.enabled = s.realistic;
+    this.grade.enabled = s.realistic;
+    this.oceanUniforms.uReal.value = s.realistic ? 1 : 0;
+    if (s.realistic) s = { ...s, shadows: true, quality: "ultra" };
     this.viewScale = s.viewDistance;
     this.camera.far = 3400 * s.viewDistance;
     this.camera.updateProjectionMatrix();
@@ -535,6 +582,7 @@ export class SeaRenderer {
   }
 
   constructor(private container: HTMLElement) {
+    installRealism();
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -595,6 +643,7 @@ export class SeaRenderer {
         uLightDir: { value: new THREE.Vector3(0, 1, 0) },
         uLightColor: { value: new THREE.Color() },
         uIslands: { value: ISLANDS.map((i) => new THREE.Vector3(i.x, i.z, i.radius)) },
+        uReal: { value: 0 },
       },
     ]);
     const oceanGeo = new THREE.PlaneGeometry(OCEAN_SIZE, OCEAN_SIZE, OCEAN_SEGMENTS, OCEAN_SEGMENTS);
@@ -658,9 +707,18 @@ export class SeaRenderer {
 
     this.composer = new EffectComposer(this.renderer);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
+    // Realistic graphics: soft shadows in creases and under things.
+    this.ao = new GTAOPass(this.scene, this.camera, 512, 512);
+    this.ao.enabled = false;
+    this.ao.blendIntensity = 0.85;
+    this.ao.updateGtaoMaterial({ radius: 6, distanceExponent: 1.4, thickness: 3, scale: 1.2, samples: 12 });
+    this.composer.addPass(this.ao);
     this.bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.5, 0.5, 0.92);
     this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
+    this.grade = new ShaderPass(GradeShader);
+    this.grade.enabled = false;
+    this.composer.addPass(this.grade);
 
     this.resize();
   }
