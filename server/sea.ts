@@ -3,7 +3,7 @@
  * browser runs the game; the server passes positions, cannon fire and hits along.
  */
 import type { ServerWebSocket } from "bun";
-import { CALLOUTS, CHAT_MAX, CREW_MAX, type CrewClientMessage, type CrewServerMessage } from "../shared/wrathwater";
+import { CALLOUTS, CHAT_MAX, CREW_MAX, type CrewClientMessage, type CrewServerMessage, type SeaMode } from "../shared/wrathwater";
 import type { SocketData } from "./room";
 
 interface Mate {
@@ -35,7 +35,13 @@ export class SeaRoom {
   readonly created = Date.now();
   emptySince = Date.now();
 
-  constructor(readonly code: string) {}
+  /** Crew mode: the captain (the first to arrive; if they leave, the crew sail on alone). */
+  host: string | null = null;
+
+  constructor(
+    readonly code: string,
+    readonly mode: SeaMode = "fleet",
+  ) {}
 
   get isFull() {
     return this.mates.size >= CREW_MAX;
@@ -49,11 +55,12 @@ export class SeaRoom {
     }
     const id = ws.data.clientId;
     this.mates.set(id, { id, ws, name: "Captain", ready: false, window: 0, count: 0, lastChat: 0, lastCallout: 0 });
-    this.sendTo(id, { t: "welcome", id, code: this.code, age: Date.now() - this.created });
+    this.sendTo(id, { t: "welcome", id, code: this.code, age: Date.now() - this.created, mode: this.mode });
   }
 
   leave(id: string) {
     if (!this.mates.delete(id)) return;
+    if (this.host === id) this.host = null;
     if (this.mates.size === 0) this.emptySince = Date.now();
     this.broadcastRoster();
   }
@@ -80,6 +87,7 @@ export class SeaRoom {
       case "hello":
         mate.name = cleanName(msg.name);
         mate.ready = true;
+        if (this.mode === "crew" && !this.host) this.host = id;
         this.broadcastRoster();
         break;
       case "state":
@@ -119,6 +127,23 @@ export class SeaRoom {
         this.sendTo(msg.to, { t: "rtc", from: id, data: msg.data });
         break;
       }
+      case "world":
+        // Only the captain's game runs the world.
+        if (this.mode !== "crew" || this.host !== id || !msg.w || typeof msg.w !== "object") return;
+        if (JSON.stringify(msg.w).length > 40_000) return;
+        this.broadcast({ t: "world", from: id, w: msg.w }, id);
+        break;
+      case "order":
+        if (this.mode !== "crew" || !this.host || this.host === id || !mate.ready || !msg.o || typeof msg.o !== "object") return;
+        if (msg.o.k === "fire" && (msg.o.side === 1 || msg.o.side === -1)) this.sendTo(this.host, { t: "order", from: id, o: { k: "fire", side: msg.o.side } });
+        break;
+      case "reward":
+        if (this.mode !== "crew" || this.host !== id || !finite(msg.gold) || !finite(msg.bounty)) return;
+        this.broadcast(
+          { t: "reward", from: id, gold: Math.max(0, Math.min(50_000, msg.gold)), bounty: Math.max(0, Math.min(2_000_000_000, msg.bounty)), what: String(msg.what ?? "").slice(0, 60) },
+          id,
+        );
+        break;
       case "down":
         if (!mate.ready) return;
         this.broadcast(
@@ -137,7 +162,7 @@ export class SeaRoom {
 
   private broadcastRoster() {
     const mates = [...this.mates.values()].filter((m) => m.ready).map((m) => ({ id: m.id, name: m.name }));
-    this.broadcast({ t: "roster", mates });
+    this.broadcast({ t: "roster", mates, host: this.host });
   }
 
   private sendTo(id: string, msg: CrewServerMessage) {

@@ -111,7 +111,8 @@ export class Deck {
   }
 
   takeHelm() {
-    if (!this.walker) return;
+    // Crew mode: only the captain steers.
+    if (!this.walker || this.sim.puppet) return;
     this.walker = null;
     this.sim.events.push({ k: "deck", on: false });
   }
@@ -256,7 +257,7 @@ export class Deck {
     if (!w || this.sim.mode !== "ship") return null;
     const l = this.layout();
     if (w.plank !== null) return { key: "plank", label: "Walk down the gangplank (or press E to hop ashore)", run: () => this.hopAshore() };
-    if (Math.hypot(w.lx - l.wheel.x, w.lz - l.wheel.z) < 12 && w.y > l.roof - 1) return { key: "helm", label: "Take the wheel", run: () => this.takeHelm() };
+    if (Math.hypot(w.lx - l.wheel.x, w.lz - l.wheel.z) < 12 && w.y > l.roof - 1 && !this.sim.puppet) return { key: "helm", label: "Take the wheel", run: () => this.takeHelm() };
     const pl = this.plank;
     if (pl && Math.abs(w.lx - pl.lx) < 12 && Math.sign(w.lz) === pl.side && Math.abs(w.lz) > this.halfWidth(w.lx) * 0.5 && w.y < l.deck + 2) {
       return { key: "plank", label: `Go ashore on ${ISLANDS[pl.island].name} down the gangplank`, run: () => this.hopAshore() };
@@ -265,7 +266,12 @@ export class Deck {
     if (w.y < l.deck + 2 && Math.abs(w.lz) > this.halfWidth(w.lx) * 0.55 && w.lx > l.castle) {
       const side = w.lz > 0 ? 1 : -1;
       const ready = this.sim.player.reload[side] <= 0;
-      return { key: "guns", label: ready ? `Fire the ${side > 0 ? "starboard" : "port"} cannons` : "Cannons reloading...", run: () => ready && (this.sim.input.fire = side) };
+      return {
+        key: "guns",
+        label: ready ? `Fire the ${side > 0 ? "starboard" : "port"} cannons` : "Cannons reloading...",
+        // Crew mode: the order goes to the captain's ship.
+        run: () => ready && (this.sim.orderFire ? this.sim.orderFire(side) : (this.sim.input.fire = side)),
+      };
     }
     return null;
   }

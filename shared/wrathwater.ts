@@ -8,6 +8,36 @@
  */
 
 export const CREW_MAX = 8;
+
+/**
+ * How a sea is shared. "fleet": everyone sails their own ship. "crew": the
+ * player who started it is the captain, and everyone who joins is crew on
+ * the captain's ship (taking an AI crewmate's place); the captain's game runs
+ * the world and sends it to the crew.
+ */
+export type SeaMode = "fleet" | "crew";
+
+/**
+ * The captain's world, sent to the crew ten times a second (crew mode):
+ * ships nearby as [id, class, x, z, heading, speed, hp, maxHp, sinking,
+ * surrendered (0/1)], sea monsters as [id, state (0 hunt, 1 up, 2 diving,
+ * 3 dead), x, z, heading, rise, hp], the weather, and whirlpools [x, z,
+ * radius] and waterspouts [x, z].
+ */
+export interface WorldSnap {
+  ships: (number | string)[][];
+  monsters: number[][];
+  weather: string;
+  amt: number;
+  wind: number;
+  pools: number[][];
+  spouts: number[][];
+  /** The captain's guns: seconds of reload left on the port and starboard sides. */
+  reload: [number, number];
+}
+
+/** What the crew asks of the captain's ship. */
+export type CrewOrder = { k: "fire"; side: 1 | -1 };
 /** How often each player sends where they are. */
 export const CREW_STATE_HZ = 12;
 
@@ -62,6 +92,8 @@ export type CrewFx =
   /** Bullets on foot: [x, y, z, vx, vz, range, fire (0/1)]. */
   | { k: "shots"; w: string; aim: number; b: number[][] }
   | { k: "swing" }
+  /** An NPC ship firing (crew mode: the captain's game tells the crew). */
+  | { k: "npcballs"; id: number; side: 1 | -1 | 0; b: number[][] }
   | { k: "power"; fruit: string; x: number; z: number; tx: number; tz: number; sea: boolean; move?: string; awake?: boolean };
 
 export interface CrewMate {
@@ -105,12 +137,19 @@ export type CrewClientMessage =
   /** A quick shout (an index into CALLOUTS), from where you are. */
   | { t: "callout"; c: number; x: number; z: number }
   /** Voice chat setup, for one other player. */
-  | { t: "rtc"; to: string; data: RtcSignal };
+  | { t: "rtc"; to: string; data: RtcSignal }
+  /** Crew mode: the captain's world (only the captain sends it). */
+  | { t: "world"; w: WorldSnap }
+  /** Crew mode: an order for the captain's ship. */
+  | { t: "order"; o: CrewOrder }
+  /** Crew mode: the captain shares a reward with the crew. */
+  | { t: "reward"; gold: number; bounty: number; what: string };
 
 export type CrewServerMessage =
   /** `age` is how long the crew's sea has existed, in ms (it keeps everyone's time of day in step). */
-  | { t: "welcome"; id: string; code: string; age: number }
-  | { t: "roster"; mates: CrewMate[] }
+  | { t: "welcome"; id: string; code: string; age: number; mode: SeaMode }
+  /** Everyone in the sea, and (crew mode) who the captain is. */
+  | { t: "roster"; mates: CrewMate[]; host: string | null }
   | { t: "state"; from: string; s: CrewState }
   | { t: "fx"; from: string; fx: CrewFx }
   | { t: "hit"; from: string; dmg: number; foot: boolean; fire: boolean }
@@ -118,4 +157,7 @@ export type CrewServerMessage =
   | { t: "chat"; from: string; text: string }
   | { t: "callout"; from: string; c: number; x: number; z: number }
   | { t: "rtc"; from: string; data: RtcSignal }
+  | { t: "world"; from: string; w: WorldSnap }
+  | { t: "order"; from: string; o: CrewOrder }
+  | { t: "reward"; from: string; gold: number; bounty: number; what: string }
   | { t: "error"; message: string; fatal: boolean };

@@ -402,6 +402,17 @@ export class WrathwaterEngine {
   readonly friends: CrewLink | null;
   /** Voice chat with friends (off until you turn your microphone on). */
   readonly voice: VoiceChat | null;
+  private worldTimer = 0;
+  /** Crew mode: you started the sea, so it's your ship and your world. */
+  get isCaptain() {
+    const l = this.friends;
+    return !!l && l.mode === "crew" && !!l.id && l.host === l.id;
+  }
+  /** Crew mode: you're crew on someone else's ship. */
+  get isCrew() {
+    const l = this.friends;
+    return !!l && l.mode === "crew" && !!l.host && l.host !== l.id;
+  }
   /** Callouts: pings on the minimap and compass for a few seconds. */
   private pings: { x: number; z: number; until: number; label: string }[] = [];
   private friendsTimer = 0;
@@ -1462,6 +1473,11 @@ export class WrathwaterEngine {
       if (this.friends && this.friendsTimer >= 1 / CREW_STATE_HZ) {
         this.friendsTimer = 0;
         this.sendState();
+        // Crew mode, captain: the world, for the crew to see.
+        if (this.isCaptain && this.friends.mates.length > 1) {
+          this.worldTimer = (this.worldTimer + 1) % 2;
+          if (this.worldTimer === 0) this.friends.send({ t: "world", w: this.sim.worldSnap() });
+        }
       }
     }
     const epoch = this.friends?.epoch;
@@ -1513,6 +1529,12 @@ export class WrathwaterEngine {
   /** F at sea: board a beaten ship, dive at a wreck, or leave the wheel (by the gangplank if you're docking). */
   private seaF() {
     const sim = this.sim;
+    // Crew: the captain steers and docks; you're always on deck.
+    if (sim.puppet) {
+      if (!sim.deck.walker) sim.deck.leaveHelm();
+      this.notice(`Captain ${this.mateName(this.friends?.host ?? null)} has the wheel. Man the guns at the rails (E), or walk down the gangplank when you're docked.`, "info");
+      return;
+    }
     if (sim.deck.walking) {
       sim.deck.takeHelm();
       return;
@@ -2150,7 +2172,16 @@ export class WrathwaterEngine {
   private sendState() {
     const sim = this.sim;
     const p = sim.player;
-    const h = sim.mode === "foot" ? sim.shore.hero : null;
+    const onDeck = sim.mode === "ship" ? sim.deck.walker : null;
+    const deckAt = onDeck ? sim.deck.walkerWorld() : null;
+    const pl = sim.deck.plank;
+    const deckY = onDeck ? (onDeck.plank !== null && pl ? onDeck.y + (pl.land.y - onDeck.y) * onDeck.plank : onDeck.y) : 0;
+    const h =
+      sim.mode === "foot"
+        ? sim.shore.hero
+        : onDeck && deckAt
+          ? { x: deckAt.x, y: deckY, z: deckAt.z, heading: p.heading + onDeck.heading, weapon: sim.save.equipped, moving: onDeck.moving, swimming: false, dead: -1, hp: 100, maxHp: 100 }
+          : null;
     const r = (n: number) => Math.round(n * 10) / 10;
     const a = (n: number) => Math.round(n * 1000) / 1000;
     this.friends?.send({
@@ -2196,11 +2227,39 @@ export class WrathwaterEngine {
     if (!link) return;
     for (const m of link.inbox.splice(0)) this.onFriends(m);
     const sim = this.sim;
+    // Crew mode: joining as crew turns your game into a mirror of the captain's; the captain leaving turns it back.
+    if (this.isCrew && !sim.puppet) {
+      sim.becomePuppet(link.host!);
+      sim.orderFire = (side) => {
+        link.send({ t: "order", o: { k: "fire", side } });
+        this.notice(`"Fire the ${side > 0 ? "starboard" : "port"} guns!"`, "info");
+      };
+      this.notice(`You're crew aboard Captain ${this.mateName(link.host)}'s ship. They steer; you man the guns at the rails (E), fight ashore, and share every prize.`, "info");
+    } else if (sim.puppet && !this.isCrew) {
+      sim.stopPuppet();
+      sim.orderFire = null;
+      sim.deck.clear();
+      this.notice("The captain has left the sea. You're sailing your own ship again.", "danger");
+    }
+    sim.shareWorld = this.isCaptain;
+    sim.noPvp = link.mode === "crew";
+    if (sim.puppet && link.world) sim.applyWorld(link.world);
+    // As crew you're always on deck (or ashore): never at the wheel.
+    if (sim.puppet && sim.mode === "ship" && !sim.deck.walker && sim.player.sinking < 0) sim.deck.leaveHelm();
+    // The captain's deck: each friend aboard takes an AI crewmate's place.
+    sim.humanCrew = link.mode === "crew" ? Math.max(0, link.mates.length - 1) : 0;
     const here = new Set<string>();
     for (const m of link.others(now)) {
       if (!m.state) continue;
       here.add(m.id);
       const label = `${m.name} · ${shortBerries(m.state.bounty)}`;
+      if (link.mode === "crew") {
+        // Nobody has a ship of their own: the captain's is yours (crew side), and the crew walk its deck.
+        if (sim.puppet && m.id === link.host) sim.applyHostShip(m.state.ship);
+        if (m.state.hero) sim.shore.placeRemote(m.id, label, m.state.hero);
+        else sim.shore.removeRemote(m.id);
+        continue;
+      }
       sim.placeRemoteShip(m.id, label, m.state.ship, m.state.hidden);
       const me = sim.mode === "foot" && sim.shore.hero ? sim.shore.hero : sim.player;
       const them = m.state.hero ?? m.state.ship;
@@ -2208,7 +2267,7 @@ export class WrathwaterEngine {
       if (m.state.hero) sim.shore.placeRemote(m.id, label, m.state.hero);
       else sim.shore.removeRemote(m.id);
     }
-    for (const id of sim.ships.map((s) => s.remote).filter((id) => id && !here.has(id))) sim.removeRemoteShip(id!);
+    for (const id of sim.ships.filter((s) => !s.mirror).map((s) => s.remote).filter((id) => id && !here.has(id))) sim.removeRemoteShip(id!);
     for (const id of sim.shore.remotes.map((w) => w.remote).filter((id) => id && !here.has(id))) sim.shore.removeRemote(id!);
   }
 
@@ -2222,6 +2281,9 @@ export class WrathwaterEngine {
       case "fx": {
         const fx = m.fx;
         if (fx.k === "balls") sim.addRemoteBalls(m.from, fx.side, fx.b);
+        else if (fx.k === "npcballs") {
+          if (sim.puppet) sim.addMirrorBalls(fx.id, fx.side, fx.b);
+        }
         else if (fx.k === "shots") sim.shore.addRemoteShots(m.from, fx.w, fx.aim, fx.b);
         else if (fx.k === "swing") sim.shore.remoteSwing(m.from);
         else if (fx.k === "power") {
@@ -2261,6 +2323,21 @@ export class WrathwaterEngine {
         }
         break;
       }
+      case "order":
+        // A crew member at the rail calls for a broadside.
+        if (this.isCaptain && m.o.k === "fire" && sim.mode === "ship" && sim.player.sinking < 0) {
+          sim.input.fire = m.o.side;
+          this.notice(`${this.mateName(m.from)} fires the ${m.o.side > 0 ? "starboard" : "port"} guns!`, "info");
+        }
+        break;
+      case "reward":
+        if (sim.puppet) {
+          sim.addBounty(m.bounty, m.gold, 0);
+          this.audio.coin();
+          this.notice(`Your share of ${m.what}: +${m.gold.toLocaleString("en-US")} gold · +${shortBerries(m.bounty)}`, "bounty");
+          this.save();
+        }
+        break;
       case "chat":
         this.audio.coin();
         this.cb.onChat?.({ name: this.mateName(m.from), text: m.text, you: false });
@@ -2375,6 +2452,7 @@ export class WrathwaterEngine {
         break;
       case "sunk":
         this.audio.sink(near(e.x, e.z));
+        if (e.byPlayer && this.isCaptain) this.friends!.send({ t: "reward", gold: e.gold, bounty: e.bounty, what: `sinking a ${e.name}` });
         if (e.byPlayer) {
           const gold = e.gold ? ` · +${e.gold} gold` : "";
           this.notice(`Sank a ${e.name}! +${shortBerries(e.bounty)} ${this.sim.save.side === "marine" ? "merit" : "bounty"}${gold}`, "bounty");
@@ -2578,6 +2656,7 @@ export class WrathwaterEngine {
         break;
       case "monster": {
         const k = MONSTER_KINDS[e.kind];
+        if (e.what === "slain" && this.isCaptain) this.friends!.send({ t: "reward", gold: k.gold, bounty: k.bounty, what: `slaying ${k.name}` });
         if (e.what === "surface") {
           this.audio.roar(k.tier === "easy" ? 0.4 : k.tier === "deadly" ? 1 : 0.8);
           this.notice(`${k.name.toUpperCase()} (${TIER_INFO[k.tier].label})! A sea monster rises beside you. Hit it while it's up!`, "danger");
@@ -2846,7 +2925,7 @@ export class WrathwaterEngine {
     const deckPrompt = sim.deck.prompt();
     const prompt = sim.mode === "foot" ? sim.shore.prompt() : deckPrompt ? { ...deckPrompt, hold: 0 } : null;
     const hold = sim.shore.hold;
-    const landing = sim.mode === "ship" ? sim.shore.landingIsland() : null;
+    const landing = sim.mode === "ship" && !sim.puppet ? sim.shore.landingIsland() : null;
     const yaw = this.camYaw;
     const markers: CompassMarker[] = ISLANDS.filter((i) => (i !== FORTRESS || sim.fortressKnown) && (!i.lost || sim.save.clues >= CLUES.length)).map((i) => {
       let b = Math.atan2(i.z - at.z, i.x - at.x) - yaw;
@@ -2895,9 +2974,9 @@ export class WrathwaterEngine {
         starboard: 1 - p.reload[1] / p.stats.reload,
       },
       landing: landing ? landing.name : null,
-      boardable: sim.boardable()?.cls.name ?? null,
+      boardable: sim.puppet ? null : (sim.boardable()?.cls.name ?? null),
       wreck: (() => {
-        if (sim.mode !== "ship") return null;
+        if (sim.mode !== "ship" || sim.puppet) return null;
         const w = sim.wreckHere();
         if (!w) return null;
         const name = w.wreck.name;
@@ -3271,7 +3350,7 @@ export class WrathwaterEngine {
         g.fillRect(x - 3, z - 3, 6, 6);
         continue;
       }
-      if (s.remote) {
+      if (s.remote && !s.mirror) {
         // A friend: a purple arrow pointing where they sail.
         g.save();
         g.translate(x, z);

@@ -5,7 +5,7 @@
  * Coordinates: the sea is the x/z plane, y is up. A heading of 0 points along
  * +x; forward is (cos h, sin h) and starboard (right) is (-sin h, cos h).
  */
-import type { CrewFx, CrewShip } from "../../shared/wrathwater";
+import type { CrewFx, CrewShip, WorldSnap } from "../../shared/wrathwater";
 import {
   HUNTERS_BY_STARS,
   KING_BOUNTY,
@@ -122,6 +122,8 @@ export interface Ship {
   boss?: boolean;
   /** Skarn Vell's lookout boat, watching Blackwater Cove (the tutorial's first fight). */
   lookout?: boolean;
+  /** Crew mode, on a crew member's side: one of the captain's world's ships, mirrored (never steered or hurt here). */
+  mirror?: boolean;
   /** Which of the boss's fight stages it's reached (0, then 1 when it calls for help, 2 when enraged). */
   phase?: number;
   /** A friend's ship (their player id): placed by the network, never steered here. */
@@ -326,6 +328,21 @@ export class Sim {
   poisonedUntil = 0;
   private lastHungerWarn: "" | "hungry" | "starving" = "";
   shore = new Shore(this);
+  /**
+   * Crew mode, on a crew member's side: this game mirrors the captain's. It
+   * spawns nothing of its own and takes no damage; your ship is the captain's,
+   * and everything around it comes from the captain's game.
+   */
+  puppet = false;
+  /** Crew mode, captain's side: how many friends are aboard (each takes an AI crewmate's place on deck). */
+  humanCrew = 0;
+  /** Crew mode: friends are shipmates, so nobody can hurt anybody. */
+  noPvp = false;
+  /** Crew mode, on the captain's side: send what NPC ships fire to the crew. */
+  shareWorld = false;
+  /** Crew mode: the captain's player id (on the crew's side), and how a crew member's cannon order gets sent. */
+  crewHost: string | null = null;
+  orderFire: ((side: Side) => void) | null = null;
   /** You on your own deck (when you've left the wheel), and the gangplank when you're docked. */
   deck = new Deck(this);
   /** Weather, sirens, the sea serpent and the volcano. */
@@ -998,13 +1015,13 @@ export class Sim {
     this.save.hunger = Math.max(0, this.save.hunger - (100 / HUNGER_TIME) * dt * (this.built("galley") ? 0.66 : 1));
     // The infirmary patches the hull as you sail.
     if (this.built("infirmary") && p.sinking < 0 && p.hp < p.stats.hull) p.hp = Math.min(p.stats.hull, p.hp + 2 * dt);
-    this.syncEscorts();
+    if (!this.puppet) this.syncEscorts();
     if (!this.save.reachSeen && p.x > REACH_X) this.save.reachSeen = true;
     produce(this.save.home, this.save.playTime);
     // Every sailor has a name: new ones sign on, lost ones are gone (and the ship's bonuses follow).
     if (syncMates(this.save)) this.refreshPlayerStats();
-    this.towerFire();
-    if (this.mode === "ship" && p.sinking < 0 && inStormwall(p.x)) {
+    if (!this.puppet) this.towerFire();
+    if (this.mode === "ship" && !this.puppet && p.sinking < 0 && inStormwall(p.x)) {
       const small = this.save.shipTier < 2;
       if (!this.inStorm) this.events.push({ k: "stormwall", small });
       this.inStorm = true;
@@ -1032,10 +1049,12 @@ export class Sim {
     }
 
     this.updateStretchAtSea(dt);
-    this.hazards.step(dt);
+    if (!this.puppet) this.hazards.step(dt);
 
     for (const s of this.ships) {
       if (s.remote) continue;
+      // The captain's ship: where the captain's game says.
+      if (this.puppet && s === p) continue;
       if (s !== p && s.sinking < 0) {
         if (s.escort) this.escortThink(s);
         else this.think(s);
@@ -1065,10 +1084,12 @@ export class Sim {
     this.collide();
     this.updateBalls(dt);
     this.updateSinking(dt);
-    this.updateHeat(dt);
-    this.updateCrates();
+    if (!this.puppet) {
+      this.updateHeat(dt);
+      this.updateCrates();
+    }
     if (this.inHaven && p.sinking < 0) p.hp = Math.min(p.stats.hull, p.hp + 15 * dt);
-    this.populate();
+    if (!this.puppet) this.populate();
   }
 
   // ---------------------------------------------------------------- ships
@@ -1662,6 +1683,10 @@ export class Sim {
     }
     this.balls.push(...fired);
     if (s === this.player) this.sendBalls(side, fired);
+    else if (this.shareWorld && !s.remote) {
+      const r = (n: number) => Math.round(n * 10) / 10;
+      this.outbox.push({ k: "fx", fx: { k: "npcballs", id: s.id, side, b: fired.map((b) => [r(b.x), r(b.y), r(b.z), r(b.vx), r(b.vy), r(b.vz), b.fire ? 1 : 0]) } });
+    }
     s.reload[side] = s.stats.reload;
     this.events.push({ k: "fire", shipId: s.id, side, byPlayer, x: s.x + sn.x * s.cls.beam * 0.5, z: s.z + sn.z * s.cls.beam * 0.5, count: n });
   }
@@ -1725,9 +1750,11 @@ export class Sim {
   }
 
   private damage(s: Ship, amount: number, byPlayer: boolean, x: number, y: number, z: number, fire = false) {
+    // Crew mode: the captain's game decides all of that.
+    if (s.mirror || (this.puppet && s === this.player)) return;
     if (s.remote) {
-      // A friend's ship: tell their game, which takes the damage.
-      if (!byPlayer || this.inHaven || this.inSafeWaters(s.x, s.z)) return;
+      // A friend's ship: tell their game, which takes the damage (never in Blackwater Cove, or between crewmates).
+      if (!byPlayer || this.noPvp || this.inHaven || this.inSafeWaters(s.x, s.z)) return;
       this.events.push({ k: "hit", x, y, z, onPlayer: false, byPlayer: true, damage: amount });
       this.outbox.push({ k: "hit", to: s.remote, dmg: amount, foot: false, fire });
       return;
@@ -2006,7 +2033,17 @@ export class Sim {
 
   /** A friend fired: show their cannonballs flying (their game decides what they hit). */
   addRemoteBalls(peer: string, side: Side | 0, balls: number[][]) {
-    const s = this.remoteShip(peer);
+    // Crew mode: the captain's guns are your own ship's.
+    const s = this.puppet && peer === this.crewHost ? this.player : this.remoteShip(peer);
+    this.showBalls(s, side, balls);
+  }
+
+  /** Crew mode: an NPC ship in the captain's world fired. */
+  addMirrorBalls(id: number, side: Side | 0, balls: number[][]) {
+    this.showBalls(this.remoteShip(`npc:${id}`), side, balls);
+  }
+
+  private showBalls(s: Ship | undefined, side: Side | 0, balls: number[][]) {
     if (!s || !Array.isArray(balls)) return;
     for (const b of balls.slice(0, 30)) {
       if (!Array.isArray(b) || b.length < 7 || !b.every(Number.isFinite)) continue;
@@ -2015,6 +2052,109 @@ export class Sim {
     if (side === 1 || side === -1) {
       const sn = sideNormal(s.heading, side);
       this.events.push({ k: "fire", shipId: s.id, side, byPlayer: false, x: s.x + sn.x * s.cls.beam * 0.5, z: s.z + sn.z * s.cls.beam * 0.5, count: s.stats.cannonsPerSide });
+    }
+  }
+
+  // ---------------------------------------------------------------- crew mode
+
+  /** Crew mode (crew side): mirror the captain's world from here on. */
+  becomePuppet(host: string) {
+    this.puppet = true;
+    this.crewHost = host;
+    this.ships = this.ships.filter((s) => s === this.player || (s.remote && !s.mirror));
+    this.crates = [];
+    this.heat = 0;
+  }
+
+  /** Crew mode (crew side): the captain left, so you're sailing your own ship again. */
+  stopPuppet() {
+    this.puppet = false;
+    this.crewHost = null;
+    this.ships = this.ships.filter((s) => !s.mirror);
+  }
+
+  /** Crew mode (crew side): your ship is the captain's ship, exactly where it is in the captain's game. */
+  applyHostShip(st: CrewShip) {
+    const p = this.player;
+    const cls = playerClass(Math.max(0, Math.min(SHIP_TIERS.length - 1, Math.floor(Number(st.tier) || 0))));
+    if (p.cls !== cls) p.cls = cls;
+    p.x = st.x;
+    p.z = st.z;
+    p.heading = st.h;
+    p.speed = st.spd;
+    p.throttle = st.thr;
+    p.rudder = st.rud;
+    p.hp = st.hp;
+    p.stats = { ...p.stats, hull: Math.max(1, st.max), cannonsPerSide: st.guns };
+    p.sinking = st.sink;
+  }
+
+  /** Crew mode (captain side): what the crew needs to see of your world. */
+  worldSnap(): WorldSnap {
+    const p = this.player;
+    const r = (n: number) => Math.round(n * 10) / 10;
+    const near = (x: number, z: number, d: number) => Math.hypot(x - p.x, z - p.z) < d;
+    const hz = this.hazards;
+    return {
+      ships: this.ships
+        .filter((s) => s !== p && !s.remote && near(s.x, s.z, 3600))
+        .slice(0, 40)
+        .map((s) => [s.id, s.cls.id, r(s.x), r(s.z), Math.round(s.heading * 1000) / 1000, r(s.speed), Math.ceil(s.hp), Math.round(s.stats.hull), s.sinking < 0 ? -1 : r(s.sinking), s.surrendered ? 1 : 0]),
+      monsters: hz.monsters
+        .filter((m) => near(m.x, m.z, 4000))
+        .map((m) => [m.id, ["hunt", "surface", "dive", "dead"].indexOf(m.state), r(m.x), r(m.z), Math.round(m.heading * 1000) / 1000, Math.round(m.rise * 100) / 100, Math.ceil(m.hp)]),
+      weather: hz.weather,
+      amt: Math.round(hz.weatherAmount * 100) / 100,
+      wind: Math.round(hz.windDir * 100) / 100,
+      pools: hz.whirlpools.filter((w) => near(w.x, w.z, 4000)).map((w) => [r(w.x), r(w.z), r(w.radius)]),
+      spouts: hz.spouts.filter((s) => near(s.x, s.z, 4000)).map((s) => [r(s.x), r(s.z)]),
+      reload: [r(p.reload[-1]), r(p.reload[1])],
+    };
+  }
+
+  /** Crew mode (crew side): show the captain's world. */
+  applyWorld(w: WorldSnap) {
+    const seen = new Set<string>();
+    for (const row of w.ships ?? []) {
+      const [id, clsId, x, z, h, spd, hp, max, sink, sur] = row as [number, ShipClassId, number, number, number, number, number, number, number, number];
+      const cls = SHIP_CLASSES[clsId];
+      if (!cls || ![x, z, h].every(Number.isFinite)) continue;
+      const key = `npc:${id}`;
+      seen.add(key);
+      let s = this.remoteShip(key);
+      if (!s) {
+        s = this.makeShip(cls, { ...cls }, x, z, h);
+        s.remote = key;
+        s.mirror = true;
+        s.boss = clsId === "boss";
+        this.ships.push(s);
+      }
+      s.x = x;
+      s.z = z;
+      s.heading = h;
+      s.speed = spd;
+      s.hp = hp;
+      s.stats = { ...s.stats, hull: Math.max(1, max) };
+      s.sinking = sink;
+      s.surrendered = sur === 1;
+    }
+    this.ships = this.ships.filter((s) => !s.mirror || seen.has(s.remote!));
+    const hz = this.hazards;
+    const kinds = ["clear", "rain", "fog", "storm", "hurricane", "hail", "squall"];
+    if (kinds.includes(w.weather)) hz.weather = w.weather as typeof hz.weather;
+    hz.weatherAmount = Number(w.amt) || 0;
+    hz.windDir = Number(w.wind) || 0;
+    const states = ["hunt", "surface", "dive", "dead"] as const;
+    for (const [id, st, x, z, h, rise, hp] of w.monsters ?? []) {
+      const m = hz.monsters[id];
+      if (!m) continue;
+      Object.assign(m, { state: states[st] ?? "hunt", x, z, heading: h, rise, hp });
+    }
+    hz.whirlpools = (w.pools ?? []).map(([x, z, radius], i) => ({ id: 5000 + i, x, z, radius, life: 99 }));
+    hz.spouts = (w.spouts ?? []).map(([x, z], i) => ({ id: 6000 + i, x, z, vx: 0, vz: 0, life: 99 }));
+    if (Array.isArray(w.reload)) {
+      this.player.reload[-1] = Number(w.reload[0]) || 0;
+      this.player.reload[1] = Number(w.reload[1]) || 0;
     }
   }
 

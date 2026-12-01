@@ -1549,7 +1549,9 @@ export class SeaRenderer {
       }
       if (s === sim.player) {
         setCannons(v, s);
-        this.syncCrew(v, s, sim.save.mates.slice(0, s.cls.length > 200 ? 12 : s.cls.length > 160 ? 9 : 6), t);
+        // Friends aboard take AI crewmates' places (and as crew on the captain's ship, there's no AI crew of yours).
+        const berths = s.cls.length > 200 ? 12 : s.cls.length > 160 ? 9 : 6;
+        this.syncCrew(v, s, sim.puppet ? [] : sim.save.mates.slice(0, Math.max(0, berths - sim.humanCrew)), t);
         // What you've built on deck.
         const key = sim.save.structures.join(",");
         if (v.group.userData.structures !== key) {

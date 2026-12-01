@@ -352,11 +352,11 @@ function FriendsMenu({
   onGo: (code: string) => void;
 }) {
   const [code, setCode] = useState(initialCode);
-  const [busy, setBusy] = useState<"start" | "join" | null>(null);
+  const [busy, setBusy] = useState<"start" | "crew" | "join" | null>(null);
   const [waking, setWaking] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const run = async (kind: "start" | "join") => {
+  const run = async (kind: "start" | "crew" | "join") => {
     const clean = code.replace(/[^a-z0-9]/gi, "").toUpperCase();
     if (kind === "join" && !clean) return setError("Enter your friend's invite code.");
     setBusy(kind);
@@ -365,7 +365,7 @@ function FriendsMenu({
       const awake = await wakeGameServer(() => setWaking(true));
       setWaking(false);
       if (!awake) throw new Error("The game server didn't answer. Try again in a moment.");
-      if (kind === "start") onGo(await createCrew());
+      if (kind === "start" || kind === "crew") onGo(await createCrew(kind === "crew" ? "crew" : "fleet"));
       else {
         await checkCrew(clean);
         onGo(clean);
@@ -381,17 +381,24 @@ function FriendsMenu({
     <Modal onClose={busy ? undefined : onClose}>
       <h2 className="font-serif text-3xl font-black uppercase tracking-wide">Sail with friends</h2>
       <p className="mt-1 text-sm text-zinc-400">
-        Share one sea with up to 8 captains. You keep your own ship, gold and bounty. Fire on each other anywhere but Blackwater Cove;
-        sinking a captain pays part of their bounty.
+        Up to 8 players in one sea, two ways to play. You always keep your own gold, bounty and level.
       </p>
       {captain ? (
         <p className="mt-2 text-xs text-zinc-500">You&apos;ll sail as Captain {captain}.</p>
       ) : (
         <p className="mt-2 text-xs text-zinc-500">You&apos;ll name your captain next.</p>
       )}
-      <PanelButton primary disabled={busy !== null} onClick={() => void run("start")}>
-        {busy === "start" ? "Setting up your sea..." : "Start a sea (get an invite code)"}
+      <PanelButton primary disabled={busy !== null} onClick={() => void run("crew")}>
+        {busy === "crew" ? "Setting up your ship..." : "Start a crew: friends join YOUR ship"}
       </PanelButton>
+      <p className="mt-1 text-[11px] text-zinc-400">
+        You&apos;re the captain and steer. Everyone who joins is your crew (each takes an AI sailor&apos;s place): they walk your deck, fire the guns at the
+        rails, go ashore with you, and get a share of every prize.
+      </p>
+      <PanelButton disabled={busy !== null} onClick={() => void run("start")}>
+        {busy === "start" ? "Setting up your sea..." : "Start a fleet: everyone sails their own ship"}
+      </PanelButton>
+      <p className="mt-1 text-[11px] text-zinc-400">Every captain has their own ship. Fire on each other anywhere but Blackwater Cove; sinking a captain pays part of their bounty.</p>
       <form
         className="mt-4 flex gap-2"
         onSubmit={(e) => {

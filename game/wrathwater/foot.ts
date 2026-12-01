@@ -632,7 +632,7 @@ export class Shore {
   private damageWalker(t: Walker, amount: number, byHero: boolean) {
     if (t.remote) {
       // A friend: their game takes the damage.
-      if (!byHero || (this.hero && ISLANDS[this.hero.island]?.haven)) return;
+      if (!byHero || this.sim.noPvp || (this.hero && ISLANDS[this.hero.island]?.haven)) return;
       t.hurt = 0.25;
       this.sim.events.push({ k: "walkerHit", x: t.x, y: t.y + 14, z: t.z, damage: Math.round(amount) });
       this.sim.outbox.push({ k: "hit", to: t.remote, dmg: amount, foot: true, fire: false });

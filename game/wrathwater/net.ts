@@ -9,6 +9,9 @@ import type {
   CrewShip,
   CrewState,
   RtcSignal,
+  SeaMode,
+  CrewOrder,
+  WorldSnap,
 } from "@/shared/wrathwater";
 
 /** Crewmates are drawn this far in the past, so there are always two updates to blend between. */
@@ -31,6 +34,9 @@ export type CrewInbox =
   | { t: "chat"; from: string; text: string }
   | { t: "callout"; from: string; c: number; x: number; z: number }
   | { t: "rtc"; from: string; data: RtcSignal }
+  | { t: "world"; w: WorldSnap }
+  | { t: "order"; from: string; o: CrewOrder }
+  | { t: "reward"; gold: number; bounty: number; what: string }
   | { t: "joined"; name: string }
   | { t: "left"; name: string }
   | { t: "error"; message: string };
@@ -48,8 +54,8 @@ const lerpAngle = (a: number, b: number, t: number) => {
   return a + d * t;
 };
 
-export async function createCrew(): Promise<string> {
-  const res = await fetch(`${gameServerUrl()}/sea/rooms`, { method: "POST" });
+export async function createCrew(mode: SeaMode = "fleet"): Promise<string> {
+  const res = await fetch(`${gameServerUrl()}/sea/rooms?mode=${mode}`, { method: "POST" });
   const body = (await res.json()) as { code?: string; error?: string };
   if (!res.ok || !body.code) throw new Error(body.error ?? "Could not start a crew.");
   return body.code;
@@ -67,6 +73,11 @@ export class CrewLink {
   id: string | null = null;
   status: "connecting" | "open" | "closed" = "connecting";
   mates: CrewMate[] = [];
+  /** Fleet (everyone their own ship) or crew (everyone on the captain's ship), and who the captain is. */
+  mode: SeaMode = "fleet";
+  host: string | null = null;
+  /** The captain's latest world (crew mode, on the crew's side). */
+  world: WorldSnap | null = null;
   inbox: CrewInbox[] = [];
   /** Local clock time (performance.now) when the crew's sea began; keeps the time of day in step. */
   epoch: number | null = null;
@@ -145,6 +156,7 @@ export class CrewLink {
       case "welcome":
         this.id = msg.id;
         this.epoch = performance.now() - msg.age;
+        this.mode = msg.mode === "crew" ? "crew" : "fleet";
         break;
       case "roster": {
         const before = new Map(this.mates.map((m) => [m.id, m.name]));
@@ -160,8 +172,18 @@ export class CrewLink {
           }
         }
         this.mates = msg.mates;
+        this.host = msg.host ?? null;
         break;
       }
+      case "world":
+        if (msg.from === this.host) this.world = msg.w;
+        break;
+      case "order":
+        this.inbox.push({ t: "order", from: msg.from, o: msg.o });
+        break;
+      case "reward":
+        this.inbox.push({ t: "reward", gold: msg.gold, bounty: msg.bounty, what: msg.what });
+        break;
       case "state": {
         let list = this.samples.get(msg.from);
         if (!list) this.samples.set(msg.from, (list = []));

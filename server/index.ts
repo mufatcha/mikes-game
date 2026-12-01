@@ -81,7 +81,7 @@ const server = Bun.serve({
       if (!originAllowed(req)) return json(req, { error: "Origin not allowed" }, 403);
       if (seas.size >= MAX_ROOMS) return json(req, { error: "Server is busy, try again later." }, 503);
       const code = newCode();
-      seas.set(code, new SeaRoom(code));
+      seas.set(code, new SeaRoom(code, url.searchParams.get("mode") === "crew" ? "crew" : "fleet"));
       return json(req, { code });
     }
 
@@ -89,7 +89,7 @@ const server = Bun.serve({
     if (seaMatch && req.method === "GET") {
       const sea = seas.get(seaMatch[1]);
       if (!sea) return json(req, { error: "No crew with that code." }, 404);
-      return json(req, { code: sea.code, players: sea.mates.size, full: sea.isFull });
+      return json(req, { code: sea.code, players: sea.mates.size, full: sea.isFull, mode: sea.mode });
     }
 
     if (url.pathname === "/sea/ws") {
