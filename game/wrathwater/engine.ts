@@ -27,11 +27,13 @@ import { STORE_NAMES } from "./foot";
 import type { PanelRow } from "./panel";
 import { giverName, makeQuest, type Quest } from "./quests";
 import { HOME_BUILDINGS, HOME_ISLAND, HOME_PRICE, type HomeBuildingId } from "./home";
-import { loadSettings, onSettings, type KeyAction, type WwSettings } from "./settings";
+import { keyName, loadSettings, onSettings, type KeyAction, type WwSettings } from "./settings";
 import type { MusicMood } from "./audio";
 import { newMate, raceFx, type HatStyle, type Mate } from "./crew";
 import { MONSTER_KINDS, TIER_INFO, type WeatherKind } from "./hazards";
 import { CLUES } from "./clues";
+import { VoiceChat } from "./voice";
+import { CALLOUTS, CHAT_MAX } from "@/shared/wrathwater";
 import { DIVE_TIME, MUTAGEN_PRICE, MUTATIONS, POTIONS, POTION_IDS, WRECKS, type PotionId } from "./extras";
 import { SeaAudio } from "./audio";
 import { CREW_STATE_HZ } from "@/shared/wrathwater";
@@ -251,7 +253,11 @@ export interface HudState {
   friends: {
     code: string;
     connected: boolean;
-    mates: { id: string; name: string; bounty: number; you: boolean; ashore: boolean; down: boolean }[];
+    mates: { id: string; name: string; bounty: number; you: boolean; ashore: boolean; down: boolean; talking?: boolean }[];
+    /** Voice chat: your microphone's on; open mic; the push-to-talk key. */
+    voice: boolean;
+    openMic: boolean;
+    talkKey: string;
   } | null;
 }
 
@@ -281,6 +287,10 @@ export interface EngineCallbacks {
   onTrueName(): void;
   /** Open the world map. */
   onMap(): void;
+  /** Multiplayer: a chat line arrived (or you sent one), open the chat box to type, open the callout wheel. */
+  onChat?(line: { name: string; text: string; you: boolean; callout?: boolean }): void;
+  onChatOpen?(): void;
+  onCalloutWheel?(): void;
   /** You beat Cinder Mawgrave: the Tempest Crown. */
   onVictory(): void;
   /** At your island's signpost: open its menu. */
@@ -390,6 +400,10 @@ export class WrathwaterEngine {
   private downReported = false;
   /** Friends sailing the same sea, or null when sailing alone. */
   readonly friends: CrewLink | null;
+  /** Voice chat with friends (off until you turn your microphone on). */
+  readonly voice: VoiceChat | null;
+  /** Callouts: pings on the minimap and compass for a few seconds. */
+  private pings: { x: number; z: number; until: number; label: string }[] = [];
   private friendsTimer = 0;
 
   constructor(
@@ -402,6 +416,7 @@ export class WrathwaterEngine {
     this.sim = new Sim(save);
     this.renderer = new SeaRenderer(container);
     this.friends = friendsCode ? new CrewLink(friendsCode, save.captain) : null;
+    this.voice = this.friends ? new VoiceChat(this.friends) : null;
     this.attachInput();
     try {
       const v = localStorage.getItem(VIEW_KEY);
@@ -445,6 +460,7 @@ export class WrathwaterEngine {
     this.renderer.setLoop(null);
     this.renderer.endVr();
     this.cleanup?.();
+    this.voice?.close();
     this.friends?.close();
     this.save();
     this.audio.dispose();
@@ -2186,6 +2202,9 @@ export class WrathwaterEngine {
       here.add(m.id);
       const label = `${m.name} · ${shortBerries(m.state.bounty)}`;
       sim.placeRemoteShip(m.id, label, m.state.ship, m.state.hidden);
+      const me = sim.mode === "foot" && sim.shore.hero ? sim.shore.hero : sim.player;
+      const them = m.state.hero ?? m.state.ship;
+      this.voice?.setDistance(m.id, Math.hypot(them.x - me.x, them.z - me.z));
       if (m.state.hero) sim.shore.placeRemote(m.id, label, m.state.hero);
       else sim.shore.removeRemote(m.id);
     }
@@ -2242,6 +2261,20 @@ export class WrathwaterEngine {
         }
         break;
       }
+      case "chat":
+        this.audio.coin();
+        this.cb.onChat?.({ name: this.mateName(m.from), text: m.text, you: false });
+        break;
+      case "callout": {
+        const c = CALLOUTS[m.c];
+        if (!c) break;
+        const name = this.mateName(m.from);
+        this.audio.siren();
+        this.pings.push({ x: m.x, z: m.z, until: this.sim.time + 8, label: `${c.icon} ${name}` });
+        this.cb.onChat?.({ name, text: `${c.icon} ${c.text}`, you: false, callout: true });
+        this.notice(`${name}: ${c.icon} ${c.text}`, c.text === "Help!" ? "danger" : "info");
+        break;
+      }
       case "joined":
         this.audio.fanfare();
         this.notice(`Captain ${m.name} sailed into your sea.`, "info");
@@ -2253,6 +2286,39 @@ export class WrathwaterEngine {
         this.notice(m.message, "danger");
         break;
     }
+  }
+
+  /** Send a chat line to everyone in your sea. */
+  sendChat(text: string) {
+    const t = text.trim().slice(0, CHAT_MAX);
+    if (!t || !this.friends) return;
+    this.friends.send({ t: "chat", text: t });
+    this.cb.onChat?.({ name: this.sim.save.captain, text: t, you: true });
+  }
+
+  /** A quick shout, from where you are (it pings on everyone's minimap). */
+  callout(i: number) {
+    const c = CALLOUTS[i];
+    if (!c || !this.friends) return;
+    const me = this.sim.mode === "foot" && this.sim.shore.hero ? this.sim.shore.hero : this.sim.player;
+    this.friends.send({ t: "callout", c: i, x: me.x, z: me.z });
+    this.pings.push({ x: me.x, z: me.z, until: this.sim.time + 8, label: `${c.icon} You` });
+    this.cb.onChat?.({ name: this.sim.save.captain, text: `${c.icon} ${c.text}`, you: true, callout: true });
+  }
+
+  /** Voice chat: microphone on or off, and open mic. */
+  async setVoice(on: boolean) {
+    if (!this.voice) return;
+    if (on) {
+      if (!(await this.voice.start())) this.notice(this.voice.error ?? "Voice chat couldn't start.", "danger");
+      else this.notice(`Voice chat on. Hold ${keyName(this.settings.keys.talk[0] ?? "KeyB")} to talk${this.voice.openMic ? "" : " (or turn on open mic)"}.`, "info");
+    } else this.voice.stop();
+    this.pushHud();
+  }
+
+  setOpenMic(on: boolean) {
+    this.voice?.setOpenMic(on);
+    this.pushHud();
   }
 
   private friendsHud(): HudState["friends"] {
@@ -2281,7 +2347,10 @@ export class WrathwaterEngine {
         down: !!s && (s.ship.sink >= 0 || (s.hero?.dead ?? -1) >= 0),
       });
     }
-    return { code: link.code, connected: link.status === "open", mates };
+    for (const m of mates) {
+      m.talking = m.you ? !!this.voice?.transmitting : !!this.voice?.speaking(m.id);
+    }
+    return { code: link.code, connected: link.status === "open", mates, voice: !!this.voice?.on, openMic: !!this.voice?.openMic, talkKey: keyName(this.settings.keys.talk[0] ?? "KeyB") };
   }
 
   private react(e: SimEvent) {
@@ -2798,6 +2867,13 @@ export class WrathwaterEngine {
       while (b < -Math.PI) b += Math.PI * 2;
       markers.push({ label: `Clue ${sim.save.clues + 1}`, kind: "mystery", bearing: b, distance: Math.hypot(clue.x - at.x, clue.z - at.z) });
     }
+    this.pings = this.pings.filter((pg) => pg.until > sim.time);
+    for (const pg of this.pings) {
+      let b = Math.atan2(pg.z - at.z, pg.x - at.x) - yaw;
+      while (b > Math.PI) b -= Math.PI * 2;
+      while (b < -Math.PI) b += Math.PI * 2;
+      markers.push({ label: pg.label, kind: "haven", bearing: b, distance: Math.hypot(pg.x - at.x, pg.z - at.z) });
+    }
     const hud: HudState = {
       mode: sim.mode,
       captain: sim.save.captain,
@@ -3156,6 +3232,16 @@ export class WrathwaterEngine {
         g.fillStyle = "#facc15";
         g.fillRect(x - 2, z - 2, 4, 4);
       }
+      // Callouts: a pulsing ring where they were shouted.
+      for (const pg of this.pings) {
+        const [x, z] = toMap(pg.x, pg.z);
+        const pulse = (sim.time * 2) % 1;
+        g.strokeStyle = `rgba(250, 204, 21, ${1 - pulse})`;
+        g.lineWidth = 2;
+        g.beginPath();
+        g.arc(Math.max(6, Math.min(size - 6, x)), Math.max(6, Math.min(size - 6, z)), 4 + pulse * 10, 0, Math.PI * 2);
+        g.stroke();
+      }
       // Sea monsters nearby: a diamond in their difficulty's color.
       for (const m of sim.hazards.monsters) {
         if (m.state === "dead") continue;
@@ -3256,7 +3342,25 @@ export class WrathwaterEngine {
   private attachInput() {
     const el = this.container;
     const onKeyDown = (e: KeyboardEvent) => {
+      // Typing in the chat box (or any text field): not game keys.
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if (this.paused) return;
+      if (this.friends && !e.repeat) {
+        if (this.isKey(e.code, "chat")) {
+          e.preventDefault();
+          this.keys.clear();
+          this.releasePointer();
+          this.cb.onChatOpen?.();
+          return;
+        }
+        if (this.isKey(e.code, "callout")) {
+          this.keys.clear();
+          this.releasePointer();
+          this.cb.onCalloutWheel?.();
+          return;
+        }
+        if (this.isKey(e.code, "talk")) this.voice?.setTalking(true);
+      }
       this.audio.unlock();
       // The cheat code: W W S S A D A D (the keys still move you as you type it).
       if (!e.repeat) {
@@ -3324,7 +3428,10 @@ export class WrathwaterEngine {
       }
       this.keys.add(e.code);
     };
-    const onKeyUp = (e: KeyboardEvent) => this.keys.delete(e.code);
+    const onKeyUp = (e: KeyboardEvent) => {
+      this.keys.delete(e.code);
+      if (this.isKey(e.code, "talk")) this.voice?.setTalking(false);
+    };
     const onMouseMove = (e: MouseEvent) => {
       if (document.pointerLockElement !== el || this.paused) return;
       this.inputMode = "mouse";

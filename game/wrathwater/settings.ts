@@ -30,7 +30,10 @@ export type KeyAction =
   | "map"
   | "inventory"
   | "view"
-  | "centerCamera";
+  | "centerCamera"
+  | "chat"
+  | "callout"
+  | "talk";
 
 export const KEY_ACTIONS: { id: KeyAction; label: string; where: "both" | "foot" | "sea" }[] = [
   { id: "forward", label: "Walk forward / more sail", where: "both" },
@@ -55,6 +58,9 @@ export const KEY_ACTIONS: { id: KeyAction; label: string; where: "both" | "foot"
   { id: "inventory", label: "Inventory", where: "both" },
   { id: "view", label: "First / third person", where: "both" },
   { id: "centerCamera", label: "Look straight ahead", where: "sea" },
+  { id: "chat", label: "Chat with friends", where: "both" },
+  { id: "callout", label: "Callout wheel (quick shouts)", where: "both" },
+  { id: "talk", label: "Push to talk (voice chat)", where: "both" },
 ];
 
 export const DEFAULT_KEYS: Record<KeyAction, string[]> = {
@@ -80,6 +86,9 @@ export const DEFAULT_KEYS: Record<KeyAction, string[]> = {
   inventory: ["KeyI", "Tab"],
   view: ["KeyP"],
   centerCamera: ["KeyC"],
+  chat: ["Enter", "KeyY"],
+  callout: ["KeyZ"],
+  talk: ["KeyB"],
 };
 
 export interface WwSettings {

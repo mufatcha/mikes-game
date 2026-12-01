@@ -69,6 +69,30 @@ export interface CrewMate {
   name: string;
 }
 
+/** Quick shouts, one key press each (the callout wheel). */
+export const CALLOUTS = [
+  { text: "Fire!", icon: "💥" },
+  { text: "Follow me!", icon: "➡️" },
+  { text: "Help!", icon: "🆘" },
+  { text: "Enemy ship!", icon: "⚔️" },
+  { text: "Over here!", icon: "📍" },
+  { text: "Fall back!", icon: "↩️" },
+  { text: "Land ho!", icon: "🏝️" },
+  { text: "Nice shot!", icon: "👍" },
+] as const;
+
+/** The longest chat message. */
+export const CHAT_MAX = 160;
+
+/** Voice chat: setting up a direct audio link between two players (the server only passes these along). */
+export type RtcSignal =
+  /** "My microphone's on: let's connect." */
+  | { kind: "ready" }
+  | { kind: "offer" | "answer"; sdp: string }
+  | { kind: "ice"; candidate: string; mid: string | null; line: number | null }
+  /** "My microphone's off." */
+  | { kind: "bye" };
+
 export type CrewClientMessage =
   | { t: "hello"; name: string }
   | { t: "state"; s: CrewState }
@@ -76,7 +100,12 @@ export type CrewClientMessage =
   /** Your attack landed on `to`. `foot` = their pirate ashore, otherwise their ship. */
   | { t: "hit"; to: string; dmg: number; foot: boolean; fire: boolean }
   /** Your ship sank (or you fell ashore), sunk by player `by` if a player did it. */
-  | { t: "down"; by: string | null; foot: boolean; bounty: number };
+  | { t: "down"; by: string | null; foot: boolean; bounty: number }
+  | { t: "chat"; text: string }
+  /** A quick shout (an index into CALLOUTS), from where you are. */
+  | { t: "callout"; c: number; x: number; z: number }
+  /** Voice chat setup, for one other player. */
+  | { t: "rtc"; to: string; data: RtcSignal };
 
 export type CrewServerMessage =
   /** `age` is how long the crew's sea has existed, in ms (it keeps everyone's time of day in step). */
@@ -86,4 +115,7 @@ export type CrewServerMessage =
   | { t: "fx"; from: string; fx: CrewFx }
   | { t: "hit"; from: string; dmg: number; foot: boolean; fire: boolean }
   | { t: "down"; from: string; by: string | null; foot: boolean; bounty: number }
+  | { t: "chat"; from: string; text: string }
+  | { t: "callout"; from: string; c: number; x: number; z: number }
+  | { t: "rtc"; from: string; data: RtcSignal }
   | { t: "error"; message: string; fatal: boolean };

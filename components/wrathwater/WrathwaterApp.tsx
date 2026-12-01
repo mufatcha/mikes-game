@@ -64,6 +64,7 @@ import { deleteSave, loadSave, newSave, writeSave, type SaveData } from "@/game/
 import { ProfileButton, ProfileModal } from "@/components/ProfilePanel";
 import { storageWorks, useProfile } from "@/lib/profile";
 import { checkCrew, createCrew } from "@/game/wrathwater/net";
+import { CALLOUTS, CHAT_MAX } from "@/shared/wrathwater";
 import { wakeGameServer } from "@/lib/settings";
 
 const noSubscribe = () => () => {};
@@ -583,6 +584,10 @@ function Voyage({ save, friends, onQuit }: { save: SaveData; friends: string | n
   // Phones and tablets get on-screen controls (also the moment anyone touches the screen).
   const [touch, setTouch] = useState(() => typeof window !== "undefined" && !!window.matchMedia?.("(pointer: coarse)").matches);
   const [vrOk, setVrOk] = useState(false);
+  /** Multiplayer chat: the last lines, the typing box, and the callout wheel. */
+  const [chat, setChat] = useState<{ id: number; name: string; text: string; you: boolean; callout?: boolean; at: number }[]>([]);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [wheelOpen, setWheelOpen] = useState(false);
 
   useEffect(() => {
     const onTouch = () => setTouch(true);
@@ -631,6 +636,9 @@ function Voyage({ save, friends, onQuit }: { save: SaveData; friends: string | n
           onTrueName: () => setOverlay("truename"),
           onSaveReplaced: () => setOverlay("replaced"),
           onMap: () => setOverlay((o) => (o === "none" ? "map" : o)),
+          onChat: (line) => setChat((c) => [...c.slice(-29), { ...line, id: Math.random(), at: Date.now() }]),
+          onChatOpen: () => setChatOpen(true),
+          onCalloutWheel: () => setWheelOpen(true),
           onVictory: () => setOverlay("victory"),
           onHome: () => setOverlay("home"),
           onQuestOffer: (q) => {
@@ -684,7 +692,7 @@ function Voyage({ save, friends, onQuit }: { save: SaveData; friends: string | n
       <div
         className={`pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_center,transparent_40%,rgba(220,38,38,0.45))] transition-opacity duration-300 ${hurt ? "opacity-100" : "opacity-0"}`}
       />
-      {hud && <Hud hud={hud} touch={touch} onSkipTutorial={() => engine?.skipTutorial()} />}
+      {hud && <Hud hud={hud} touch={touch} engine={engine} onSkipTutorial={() => engine?.skipTutorial()} />}
       <canvas ref={minimapRef} className={`pointer-events-none absolute bottom-4 right-4 h-44 w-44 sm:h-52 sm:w-52 ${touch ? "hidden" : ""}`} />
       {touch && engine && hud && overlay === "none" && <WrathwaterTouch engine={engine} hud={hud} onVr={playVr} />}
       {!touch && playVr && hud && overlay === "none" && !hud.inVr && (
@@ -792,6 +800,8 @@ function Voyage({ save, friends, onQuit }: { save: SaveData; friends: string | n
       {overlay === "tavern" && engine && <Tavern engine={engine} onClose={resume} />}
       {overlay === "general" && engine && <GeneralStore engine={engine} onClose={resume} />}
       {overlay === "map" && engine && <WorldMap engine={engine} onClose={resume} />}
+      {friends && engine && <ChatBox lines={chat} open={chatOpen} onSend={(t) => engine.sendChat(t)} onClose={() => setChatOpen(false)} />}
+      {wheelOpen && engine && <CalloutWheel onPick={(i) => engine.callout(i)} onClose={() => setWheelOpen(false)} />}
       {overlay === "home" && engine && <HomeIsland engine={engine} onClose={resume} />}
       {overlay === "victory" && engine && (
         <Modal>
@@ -902,7 +912,7 @@ function Voyage({ save, friends, onQuit }: { save: SaveData; friends: string | n
 
 // ---------------------------------------------------------------- HUD
 
-function Hud({ hud, touch, onSkipTutorial }: { hud: HudState; touch: boolean; onSkipTutorial: () => void }) {
+function Hud({ hud, touch, onSkipTutorial, engine }: { hud: HudState; touch: boolean; onSkipTutorial: () => void; engine: WrathwaterEngine | null }) {
   const nextFrac = hud.nextRank ? Math.min(1, hud.bounty / hud.nextRank.bounty) : 1;
   return (
     <>
@@ -970,7 +980,7 @@ function Hud({ hud, touch, onSkipTutorial }: { hud: HudState; touch: boolean; on
           {hud.hidden ? "Hidden in smoke" : hud.inHaven ? "Safe in Blackwater Cove" : hud.stars > 0 ? "Marines hunting you" : "Not wanted"}
         </p>
         <p className="mt-2 text-lg font-bold text-amber-300 drop-shadow">{hud.gold.toLocaleString("en-US")} gold</p>
-        {hud.friends && <FriendsList friends={hud.friends} />}
+        {hud.friends && engine && <FriendsList friends={hud.friends} engine={engine} />}
         <div className="ml-auto mt-2 w-44">
           <p className="text-xs font-bold uppercase tracking-widest text-sky-300 drop-shadow">
             Level {hud.level.level}
@@ -1035,9 +1045,124 @@ function Hud({ hud, touch, onSkipTutorial }: { hud: HudState; touch: boolean; on
 
 /** A heading strip across the top showing compass points and nearby islands. */
 /** Who's sailing with you, top right. */
-function FriendsList({ friends }: { friends: NonNullable<HudState["friends"]> }) {
+/**
+ * Chat with friends: the last few lines (they fade after a while), and the
+ * box to type in (Enter opens it, Enter sends, Esc closes).
+ */
+function ChatBox({
+  lines,
+  open,
+  onSend,
+  onClose,
+}: {
+  lines: { id: number; name: string; text: string; you: boolean; callout?: boolean; at: number }[];
+  open: boolean;
+  onSend: (text: string) => void;
+  onClose: () => void;
+}) {
+  const [text, setText] = useState("");
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+  const shown = open ? lines.slice(-10) : lines.filter((l) => now - l.at < 15_000).slice(-6);
   return (
-    <div className="mt-3 ml-auto w-52 rounded-lg bg-black/55 p-2 text-left ring-1 ring-violet-400/30 backdrop-blur">
+    <div className="pointer-events-auto absolute bottom-[19rem] left-4 w-80 max-w-[70vw]">
+      <div className="space-y-0.5">
+        {shown.map((l) => (
+          <p key={l.id} className="w-fit max-w-full rounded bg-black/55 px-2 py-0.5 text-sm text-white shadow">
+            <span className={`font-bold ${l.you ? "text-amber-300" : "text-violet-300"}`}>{l.name}:</span>{" "}
+            <span className={l.callout ? "font-semibold text-yellow-200" : ""}>{l.text}</span>
+          </p>
+        ))}
+      </div>
+      {open && (
+        <form
+          className="mt-1"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (text.trim()) onSend(text);
+            setText("");
+            onClose();
+          }}
+        >
+          <input
+            autoFocus
+            value={text}
+            maxLength={CHAT_MAX}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.stopPropagation();
+                setText("");
+                onClose();
+              }
+            }}
+            placeholder="Say something to your crew (Enter to send, Esc to cancel)"
+            className="w-full rounded-md border border-violet-400/40 bg-black/70 px-2 py-1.5 text-sm text-white outline-none focus:border-amber-300"
+          />
+        </form>
+      )}
+    </div>
+  );
+}
+
+/** The callout wheel: eight quick shouts, by click or number key. */
+function CalloutWheel({ onPick, onClose }: { onPick: (i: number) => void; onClose: () => void }) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const n = Number(e.key);
+      if (n >= 1 && n <= CALLOUTS.length) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        onPick(n - 1);
+        onClose();
+      } else if (e.key === "Escape" || e.code === "KeyZ") {
+        e.stopImmediatePropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [onPick, onClose]);
+  return (
+    <div className="pointer-events-auto fixed inset-0 z-30 flex items-center justify-center" onMouseDown={onClose}>
+      <div className="relative h-80 w-80" onMouseDown={(e) => e.stopPropagation()}>
+        <div className="absolute inset-0 rounded-full bg-black/60 ring-2 ring-amber-400/40 backdrop-blur" />
+        <p className="absolute inset-0 flex items-center justify-center text-center text-xs font-bold uppercase tracking-widest text-zinc-300">
+          Callout
+          <br />
+          (1-8)
+        </p>
+        {CALLOUTS.map((c, i) => {
+          const a = (i / CALLOUTS.length) * Math.PI * 2 - Math.PI / 2;
+          return (
+            <button
+              key={c.text}
+              type="button"
+              onClick={() => {
+                onPick(i);
+                onClose();
+              }}
+              className="absolute flex w-24 -translate-x-1/2 -translate-y-1/2 flex-col items-center rounded-lg bg-white/10 p-1.5 text-xs font-semibold text-white ring-1 ring-white/20 hover:bg-amber-500 hover:text-black"
+              style={{ left: `${50 + Math.cos(a) * 36}%`, top: `${50 + Math.sin(a) * 36}%` }}
+            >
+              <span className="text-xl">{c.icon}</span>
+              <span>
+                {i + 1}. {c.text}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function FriendsList({ friends, engine }: { friends: NonNullable<HudState["friends"]>; engine: WrathwaterEngine }) {
+  return (
+    <div className="pointer-events-auto mt-3 ml-auto w-52 rounded-lg bg-black/55 p-2 text-left ring-1 ring-violet-400/30 backdrop-blur">
       <p className="flex justify-between text-[10px] font-bold uppercase tracking-widest text-violet-300">
         <span>Friends · {friends.code}</span>
         {!friends.connected && <span className="text-red-400">offline</span>}
@@ -1048,11 +1173,31 @@ function FriendsList({ friends }: { friends: NonNullable<HudState["friends"]> })
             {m.ashore ? "⚔ " : "⛵ "}
             {m.name}
             {m.you ? " (you)" : ""}
+            {m.talking && <span className="ml-1 animate-pulse">🔊</span>}
           </span>
           <span className="shrink-0 font-semibold text-amber-200/90">{shortBerries(m.bounty)}</span>
         </p>
       ))}
       {friends.mates.length < 2 && <p className="mt-1 text-[10px] text-zinc-400">Share the code (Esc) so friends can join.</p>}
+      <div className="mt-1.5 flex gap-1">
+        <button
+          type="button"
+          onClick={() => void engine.setVoice(!friends.voice)}
+          className={`flex-1 rounded px-1.5 py-1 text-[10px] font-bold ${friends.voice ? "bg-emerald-600 text-white" : "bg-white/10 text-zinc-200 hover:bg-white/20"}`}
+        >
+          {friends.voice ? "🎙 Voice on" : "🎙 Join voice"}
+        </button>
+        {friends.voice && (
+          <button
+            type="button"
+            onClick={() => engine.setOpenMic(!friends.openMic)}
+            className={`rounded px-1.5 py-1 text-[10px] font-bold ${friends.openMic ? "bg-amber-500 text-black" : "bg-white/10 text-zinc-200 hover:bg-white/20"}`}
+          >
+            {friends.openMic ? "Open mic" : `Hold ${friends.talkKey}`}
+          </button>
+        )}
+      </div>
+      <p className="mt-1 text-[10px] text-zinc-400">Enter: chat · Z: callouts</p>
     </div>
   );
 }

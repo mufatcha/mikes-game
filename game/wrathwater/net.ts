@@ -8,6 +8,7 @@ import type {
   CrewServerMessage,
   CrewShip,
   CrewState,
+  RtcSignal,
 } from "@/shared/wrathwater";
 
 /** Crewmates are drawn this far in the past, so there are always two updates to blend between. */
@@ -27,6 +28,9 @@ export type CrewInbox =
   | { t: "fx"; from: string; fx: CrewFx }
   | { t: "hit"; from: string; dmg: number; foot: boolean; fire: boolean }
   | { t: "down"; from: string; by: string | null; foot: boolean; bounty: number }
+  | { t: "chat"; from: string; text: string }
+  | { t: "callout"; from: string; c: number; x: number; z: number }
+  | { t: "rtc"; from: string; data: RtcSignal }
   | { t: "joined"; name: string }
   | { t: "left"; name: string }
   | { t: "error"; message: string };
@@ -67,6 +71,8 @@ export class CrewLink {
   /** Local clock time (performance.now) when the crew's sea began; keeps the time of day in step. */
   epoch: number | null = null;
   private samples = new Map<string, Sample[]>();
+  /** Voice chat's handler for its setup messages. */
+  onRtc: ((from: string, data: RtcSignal) => void) | null = null;
   private ws: WebSocket;
   private closed = false;
 
@@ -166,7 +172,13 @@ export class CrewLink {
       case "fx":
       case "hit":
       case "down":
+      case "chat":
+      case "callout":
         this.inbox.push(msg);
+        break;
+      case "rtc":
+        // Voice chat handles these straight away (they're time-sensitive).
+        this.onRtc?.(msg.from, msg.data);
         break;
       case "error":
         this.inbox.push({ t: "error", message: msg.message });

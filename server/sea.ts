@@ -3,7 +3,7 @@
  * browser runs the game; the server passes positions, cannon fire and hits along.
  */
 import type { ServerWebSocket } from "bun";
-import { CREW_MAX, type CrewClientMessage, type CrewServerMessage } from "../shared/wrathwater";
+import { CALLOUTS, CHAT_MAX, CREW_MAX, type CrewClientMessage, type CrewServerMessage } from "../shared/wrathwater";
 import type { SocketData } from "./room";
 
 interface Mate {
@@ -14,6 +14,9 @@ interface Mate {
   /** Rate limit: messages in the current one-second window. */
   window: number;
   count: number;
+  /** When they last chatted, and last called out (no spamming). */
+  lastChat: number;
+  lastCallout: number;
 }
 
 /** More than this many messages a second from one player are dropped. */
@@ -45,7 +48,7 @@ export class SeaRoom {
       return;
     }
     const id = ws.data.clientId;
-    this.mates.set(id, { id, ws, name: "Captain", ready: false, window: 0, count: 0 });
+    this.mates.set(id, { id, ws, name: "Captain", ready: false, window: 0, count: 0, lastChat: 0, lastCallout: 0 });
     this.sendTo(id, { t: "welcome", id, code: this.code, age: Date.now() - this.created });
   }
 
@@ -91,6 +94,29 @@ export class SeaRoom {
         if (!mate.ready || typeof msg.to !== "string" || msg.to === id || !finite(msg.dmg)) return;
         const dmg = Math.max(0, Math.min(MAX_HIT, msg.dmg));
         this.sendTo(msg.to, { t: "hit", from: id, dmg, foot: !!msg.foot, fire: !!msg.fire });
+        break;
+      }
+      case "chat": {
+        if (!mate.ready || typeof msg.text !== "string" || Date.now() - mate.lastChat < 400) return;
+        // Plain text only: no control characters, and not too long.
+        const text = msg.text.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, CHAT_MAX);
+        if (!text) return;
+        mate.lastChat = Date.now();
+        this.broadcast({ t: "chat", from: id, text }, id);
+        break;
+      }
+      case "callout":
+        if (!mate.ready || !Number.isInteger(msg.c) || msg.c < 0 || msg.c >= CALLOUTS.length || !finite(msg.x) || !finite(msg.z) || Date.now() - mate.lastCallout < 400) return;
+        mate.lastCallout = Date.now();
+        this.broadcast({ t: "callout", from: id, c: msg.c, x: msg.x, z: msg.z }, id);
+        break;
+      case "rtc": {
+        // Voice chat setup: straight to the one player it's for, and only small messages.
+        if (!mate.ready || typeof msg.to !== "string" || msg.to === id || !this.mates.has(msg.to) || !msg.data || typeof msg.data !== "object") return;
+        if (JSON.stringify(msg.data).length > 16_000) return;
+        const kind = (msg.data as { kind?: unknown }).kind;
+        if (kind !== "ready" && kind !== "offer" && kind !== "answer" && kind !== "ice" && kind !== "bye") return;
+        this.sendTo(msg.to, { t: "rtc", from: id, data: msg.data });
         break;
       }
       case "down":
